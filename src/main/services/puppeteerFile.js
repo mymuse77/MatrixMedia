@@ -29,6 +29,7 @@ import xhsChromeHandler from "./upLoad/xhsChrome.js";
 import { isPlatformLoginUrl } from "../../shared/platformPageState.js";
 import { guardExternalNavigation } from "./navigationGuard.js";
 import { hidePublishWindowMenu } from "./publishWindowPresentation.js";
+import { createPublishExecutionGate, createPublishExecutionStore } from "./publishExecution.js";
 
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 
@@ -173,8 +174,12 @@ export function createPuppeteerTaskRuntime({ runTask, queueHeartbeatMs = 30_000 
       return entry.control;
     },
     cancelPuppeteerTasks(reason = "发布任务已取消") {
-      const queued = taskQueue.length;
-      taskQueue.splice(0, taskQueue.length);
+      const pending = taskQueue.splice(0, taskQueue.length);
+      const queued = pending.length;
+      for (const entry of pending) {
+        entry.control.canceled = true;
+        if (typeof entry.userOnFinish === "function") entry.userOnFinish();
+      }
       const active = activeTask && taskBusy ? 1 : 0;
       if (activeTask && taskBusy) {
         activeTask.cancel(reason);
@@ -202,15 +207,20 @@ const puppeteerTaskRuntime = createPuppeteerTaskRuntime({
   runTask(task, queueDone) {
     doUpload(task.data, task.transport, queueDone, task).catch((error) => {
       console.error('[publish-runtime] task-exception', { taskId: task.data.taskId, itemId: task.data.matrixItemId, error: error?.stack || String(error) });
-      try { task.transport.reply('puppeteerFile-done', { ...task.data, status: false, nonRetryable: true, message: error?.message || '发布流程异常' }); }
+      try { task.transport.reply('puppeteerFile-done', { ...task.data, status: false, nonRetryable: true, confirmationUnknown: true, message: error?.message || '发布流程异常' }); }
       catch (replyError) { console.error('[publish-runtime] failure-reply-error', { taskId: task.data.taskId, error: replyError?.stack || String(replyError) }); }
       finally { queueDone(); }
     });
   },
 });
 
+const publishExecutionGate = createPublishExecutionGate({
+  enqueueTask: (...args) => puppeteerTaskRuntime.enqueueTask(...args),
+  store: createPublishExecutionStore(() => path.join(app.getPath("userData"), "publish-executions.json")),
+});
+
 function enqueueTask(data, transport, userOnFinish, onQueueStatus) {
-  return puppeteerTaskRuntime.enqueueTask(data, transport, userOnFinish, onQueueStatus);
+  return publishExecutionGate.enqueue(data, transport, userOnFinish, onQueueStatus);
 }
 
 export function cancelPuppeteerTasks(reason) {
@@ -387,6 +397,10 @@ export function registerPuppeteerIpc() {
  */
 export function runPuppeteerTask(data, transport, onFinish, onQueueStatus) {
   return enqueueTask(data, transport, onFinish, onQueueStatus);
+}
+
+export function getPublishExecutionResult(data) {
+  return publishExecutionGate.getResult(data);
 }
 
 export function runPuppeteerPreflight(data) {

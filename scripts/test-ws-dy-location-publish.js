@@ -132,6 +132,7 @@ async function runDryRun(opts) {
     }
     if (request === "./puppeteerFile") {
       return {
+        getPublishExecutionResult: () => null,
         async runPuppeteerPreflight() {
           return {
             status: true,

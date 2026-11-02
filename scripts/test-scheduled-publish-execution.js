@@ -20,6 +20,7 @@ const downloadCalls = [];
 const publishPayloads = [];
 const notifications = [];
 const queuedPublishReplies = [];
+const savedExecutions = new Map();
 let failUpdate = null;
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrixmedia-scheduled-execution-"));
 
@@ -116,6 +117,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
 
   if (request === "./puppeteerFile") {
     return {
+      getPublishExecutionResult: (data) => savedExecutions.get(data?.matrixItemId) || null,
       runPuppeteerTask(taskPayload, transport, onFinish) {
         publishPayloads.push(taskPayload);
         setImmediate(() => {
@@ -206,6 +208,9 @@ async function main() {
       phone: "13800138000",
       partition: "persist:13800138000抖音",
       matrixItemId: "restart-item",
+      matrixTaskId: "restart-task",
+      idempotencyKey: "restart-key",
+      executionToken: "restart-token",
       filePath: remoteUrl,
       sourceVideoUrl: remoteUrl,
       selectedFile: "0",
@@ -219,10 +224,25 @@ async function main() {
     assert.strictEqual(downloadCalls.length, 1, "重启恢复任务应先下载一次远程视频");
     assert.strictEqual(downloadCalls[0].file, "https://matrix.example.com/api/matrix/publish/download/job-1/0");
     assert.strictEqual(publishPayloads.length, 2);
+    assert.strictEqual(publishPayloads[1].matrixItemId, "restart-item");
+    assert.strictEqual(publishPayloads[1].idempotencyKey, "restart-key");
+    assert.strictEqual(publishPayloads[1].matrixTaskId, "restart-task");
+    assert.strictEqual(publishPayloads[1].executionToken, "restart-token");
     assert.notStrictEqual(publishPayloads[1].filePath, remoteUrl);
     assert.ok(fs.existsSync(publishPayloads[1].filePath));
     assert.strictEqual(records.find((record) => record.id === "restart-record")?.filePath, publishPayloads[1].filePath);
     assert.strictEqual(notifications.length, 2);
+
+    const reusedRecord = { ...localRecord, id: "reused-record", matrixItemId: "reused-item",
+      publishStatus: "scheduled", filePath: path.join(tempDir, "cleaned.mp4"), scheduledPublishAt: Date.now() - 60_000 };
+    savedExecutions.set("reused-item", { status: true, publishedAt: 1700000000000, message: "已发布" });
+    records.push(reusedRecord);
+    const beforeReused = publishPayloads.length;
+    schedulePublishRecord(reusedRecord);
+    assert.strictEqual(reusedRecord.publishStatus, "success", "已成功的定时项即使过期或素材已清理也应复用结果");
+    assert.strictEqual(reusedRecord.lastPublishAt, 1700000000000);
+    assert.strictEqual(publishPayloads.length, beforeReused);
+    assert.strictEqual(notifications.length, 2, "复用结果不应重复通知");
 
     const loginFailureVideoPath = path.join(tempDir, "login-failure.mp4");
     fs.writeFileSync(loginFailureVideoPath, "login failure video");

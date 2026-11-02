@@ -6,6 +6,7 @@
 import { changeData } from '../server/utils';
 import {
   runPuppeteerTask,
+  getPublishExecutionResult,
   createIpcTransport,
 } from './puppeteerFile';
 import ptConfig from '../config/ptConfig';
@@ -1166,6 +1167,7 @@ function sendBatchPublishItemResult(wsClient, taskId, payload) {
 }
 
 async function addLocalPublishRecord(publishData) {
+  if (getPublishExecutionResult(publishData)?.status === true) return;
   const result = await changeData({ type: 'add', fileName: 'pushData', item: { ...publishData, taskId: publishData.matrixTaskId } });
   if (!result?.success || !result.recordId) {
     throw new Error(result?.message || '保存本地发布记录失败');
@@ -1174,7 +1176,7 @@ async function addLocalPublishRecord(publishData) {
   publishData.id = result.recordId;
 }
 
-async function updateLocalPublishRecord(publishData, status, message, timestamp = Date.now()) {
+async function updateLocalPublishRecord(publishData, status, message, timestamp = Date.now(), confirmationUnknown = false) {
   if (!publishData?.id || !publishData?.date) return;
 
   try {
@@ -1187,6 +1189,7 @@ async function updateLocalPublishRecord(publishData, status, message, timestamp 
         publishStatus: status,
         lastPublishMessage: message || '',
         lastPublishAt: timestamp,
+        ...((status === 'success' || status === 'failed' || status === 'skipped') ? { confirmationUnknown } : {}),
         ...(status === 'success' ? { publishSuccessCount: 1, publishFailCount: 0 } : {}),
         ...(status === 'failed' || status === 'skipped' ? { publishFailCount: 1 } : {}),
       },
@@ -1196,6 +1199,25 @@ async function updateLocalPublishRecord(publishData, status, message, timestamp 
     }
   } catch (error) {
     console.error('[WebSocket] 更新本地发布记录失败:', error);
+  }
+}
+
+function sendConfirmedPublishReceipt(wsClient, { taskId, matrixTaskId, itemId, executionToken, idempotencyKey, phone, platform, attemptCount, publishedAt, deferFailure }) {
+  if (!itemId) return;
+  const receipt = {
+    action: deferFailure ? 'publish_videos' : 'publish_video', matrixTaskId,
+    itemId: cleanText(itemId), executionToken: cleanText(executionToken), status: 'running', success: true,
+    results: [{ itemId: cleanText(itemId), executionToken: cleanText(executionToken),
+      idempotencyKey: cleanText(idempotencyKey), phone, platform,
+      ...(Number(attemptCount) > 0 ? { attemptCount: Number(attemptCount) } : {}),
+      status: 'success', success: true, publishedAt }],
+  };
+  try {
+    void Promise.resolve(wsClient.sendTaskResult(taskId, 'success', receipt)).catch(error => {
+      console.error('[publish-sync] receipt-delivery-failed', { taskId, itemId, error: error?.stack || String(error) });
+    });
+  } catch (error) {
+    console.error('[publish-sync] receipt-queue-failed', { taskId, itemId, error: error?.stack || String(error) });
   }
 }
 
@@ -1387,6 +1409,25 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
       if (!scheduleValidation.ok) throw new Error(scheduleValidation.error);
     }
 
+    const savedResult = getPublishExecutionResult({ matrixItemId: itemId || localPublishRecord?.matrixItemId, idempotencyKey });
+    if (savedResult) {
+      const payload = { ...savedResult, taskId, itemId, matrixItemId: itemId, idempotencyKey,
+        executionToken, phone, pt: platform, publishReused: true };
+      if (payload.status !== true) {
+        const error = new Error(payload.message || '发布结果待核验');
+        error.publishPayload = payload;
+        error.nonRetryable = true;
+        error.confirmationUnknown = payload.confirmationUnknown === true;
+        throw error;
+      }
+      const targetMatrixTaskId = cleanText(matrixTaskId) || taskId;
+      const publishedAt = Number(payload.publishedAt) || Date.now();
+      sendConfirmedPublishReceipt(wsClient, { taskId, matrixTaskId: targetMatrixTaskId, itemId,
+        executionToken, idempotencyKey, phone, platform, attemptCount: data.attemptCount, publishedAt, deferFailure });
+      sendScopedProgress(wsClient, taskId, 100, '该条目已发布成功，复用已有结果', progressRange);
+      return { success: true, message: payload.message, data: payload, matrixTaskId: targetMatrixTaskId, publishedAt };
+    }
+
     const downloadRequest = createDownloadRequest(videoUrl, download, downloadHeaders, downloadExpiresAt);
     const resolvedVideoUrl = cleanText(downloadRequest?.url || videoUrl);
     const persistedSourceVideoUrl = downloadRequest?.headers ? '' : resolvedVideoUrl;
@@ -1561,32 +1602,15 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
       const resolveOnce = async (result, message) => {
         if (settled) return;
         settled = true;
-        const publishedAt = Date.now();
-        const receipt = {
-          action: deferFailure ? 'publish_videos' : 'publish_video',
-          matrixTaskId: publishData.matrixTaskId,
-          itemId: cleanText(itemId), executionToken: cleanText(executionToken),
-          status: 'running', success: true,
-          results: [{ itemId: cleanText(itemId), executionToken: cleanText(executionToken),
-            idempotencyKey: cleanText(idempotencyKey), phone, platform,
-            ...(Number(data.attemptCount) > 0 ? { attemptCount: Number(data.attemptCount) } : {}),
-            status: 'success', success: true, publishedAt }],
-        };
+        const publishedAt = Number(result?.data?.publishedAt) || Date.now();
         // 先同步写入持久化补报队列，再更新历史、通知和返回批量结果。
         console.info('[publish-sync] platform-confirmed', { taskId, matrixTaskId: publishData.matrixTaskId, itemId, platform, publishedAt });
-        try {
-          if (itemId) void Promise.resolve(wsClient.sendTaskResult(taskId, 'success', receipt)).catch((error) => {
-            console.error('[publish-sync] receipt-delivery-failed', { taskId, itemId, error: error?.stack || String(error) });
-          });
-        } catch (error) {
-          console.error('[publish-sync] receipt-queue-failed', { taskId, itemId, error: error?.stack || String(error) });
-        }
+        sendConfirmedPublishReceipt(wsClient, { taskId, matrixTaskId: publishData.matrixTaskId, itemId,
+          executionToken, idempotencyKey, phone, platform, attemptCount: data.attemptCount, publishedAt, deferFailure });
         await updateLocalPublishRecord(publishData, 'success', message || '视频发布成功', publishedAt);
-        notifyPublishSuccess({
-          phone,
-          platform,
-          videoName: localVideoPath || videoPath || videoUrl || title,
-        });
+        if (!result?.data?.publishReused) {
+          notifyPublishSuccess({ phone, platform, videoName: localVideoPath || videoPath || videoUrl || title });
+        }
         cleanupOnce();
         resolve({ ...result, matrixTaskId: publishData.matrixTaskId, publishedAt });
       };
@@ -1602,7 +1626,7 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
         // 批量发布由外层统一重试；中间失败不能通过本地快照提前结束服务端任务。
         if (!deferFailure) {
           const status = payload?.skipped ? 'skipped' : 'failed';
-          await updateLocalPublishRecord(publishData, status, error?.message || '发布失败');
+          await updateLocalPublishRecord(publishData, status, error?.message || '发布失败', Date.now(), payload?.confirmationUnknown === true);
         }
         cleanupOnce();
         reject(error);
@@ -2078,7 +2102,8 @@ export async function handlePublishVideos(taskData, wsClient) {
     } catch (error) {
       failCount += 1;
       const message = error?.message || '发布失败';
-      await updateLocalPublishRecord(publishData, error?.publishPayload?.skipped ? 'skipped' : 'failed', message);
+      await updateLocalPublishRecord(publishData, error?.publishPayload?.skipped ? 'skipped' : 'failed', message,
+        Date.now(), error?.confirmationUnknown === true || error?.publishPayload?.confirmationUnknown === true);
       const diagnostic = error?.publishPayload?.diagnostic || null;
       const nonRetryable =
         error?.nonRetryable === true ||

@@ -13,6 +13,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const Module = require("module");
+const { createPublishExecutionGate, createPublishExecutionStore } = require("../src/main/services/publishExecution");
+const executionDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrix-ws-execution-"));
 
 const root = path.join(__dirname, "..");
 const platform = "\u6296\u97f3";
@@ -33,6 +35,7 @@ const pageFailuresByPhone = new Map();
 const retryableFailuresByPhone = new Map();
 const publishFailuresByPhone = new Map();
 const verificationPhones = new Set();
+const heldPublishesByPhone = new Map();
 let remoteDownloadIndex = 0;
 let simulateSlowPreparation = false;
 let preparationElapsed = 0;
@@ -64,16 +67,17 @@ Module._load = function patchedLoad(request, parent, isMain) {
   }
 
   if (request === "./puppeteerFile") {
-    return {
+    const mock = {
       runPuppeteerPreflight: async (data) => {
         preflightCalls.push(data);
         throw new Error("正式发布不应额外创建预检窗口");
       },
-      runPuppeteerTask(data, transport, onFinish) {
+      runPuppeteerTask(data, transport, onFinish, onQueueStatus) {
         capturedPublishPayloads.push(data);
         if (simulateSlowPreparation) preparationElapsed += 5 * 60 * 1000;
         publishLifecycleEvents.push({ type: "publish", phone: data.phone });
-        setImmediate(() => {
+        if (onQueueStatus) onQueueStatus({ queueState: "running" });
+        const completePublish = () => {
           if (verificationPhones.has(data.phone)) {
             transport.reply("puppeteerFile-reply", {
               ...data,
@@ -103,12 +107,21 @@ Module._load = function patchedLoad(request, parent, isMain) {
               message: "published",
             });
           if (typeof onFinish === "function") onFinish();
-        });
+        };
+        if (heldPublishesByPhone.has(data.phone)) heldPublishesByPhone.set(data.phone, completePublish);
+        else setImmediate(completePublish);
       },
       createIpcTransport() {
         return { reply() {} };
       },
     };
+    const gate = createPublishExecutionGate({
+      enqueueTask: mock.runPuppeteerTask,
+      store: createPublishExecutionStore(() => path.join(executionDir, "executions.json")),
+    });
+    mock.runPuppeteerTask = gate.enqueue;
+    mock.getPublishExecutionResult = gate.getResult;
+    return mock;
   }
 
   if (request === "./resolvePublishFile") {
@@ -219,6 +232,7 @@ async function main() {
   fs.writeFileSync(thirdVideoPath, "fake video c");
 
   const wsClient = {
+    sendAck() {},
     sendProgress(taskId, progress, message) {
       progressEvents.push({ taskId, progress, message });
     },
@@ -974,6 +988,7 @@ async function main() {
     assert.strictEqual(retrySnapshot.results[0].status, "success");
     assert.strictEqual(notifications.length, notificationsBefore + 1);
 
+    const beforeBatchReplay = capturedPublishPayloads.length;
     const batchReplay = await handlePublishVideos({
       taskId: "record-batch-replay-task", data: {
         executionToken: "token-batch",
@@ -987,13 +1002,24 @@ async function main() {
       },
     }, wsClient);
     assert.strictEqual(batchReplay.successCount, 1);
+    assert.strictEqual(capturedPublishPayloads.length, beforeBatchReplay, "已成功的明细不能再次启动发布");
     assert.strictEqual(capturedPublishPayloads.at(-1).id, originalRecord.id);
     assert.strictEqual(readRecords().length, 1);
     assert.strictEqual(readRecords()[0].publishStatus, "success");
-    assert.strictEqual(readRecords()[0].publishAttemptCount, 3);
-    assert.strictEqual(readRecords()[0].executionToken, "token-batch", "批量重发的尝试也应落盘当前令牌");
-    assert.strictEqual(readRecords()[0].taskId, "record-batch-replay-task");
-    assert.strictEqual(notifications.length, notificationsBefore + 2);
+    assert.strictEqual(readRecords()[0].publishAttemptCount, 2, "复用结果不能增加真实发布次数");
+    assert.strictEqual(readRecords()[0].executionToken, "token-retry");
+    assert.strictEqual(readRecords()[0].taskId, replayData.matrixTaskId);
+    assert.strictEqual(notifications.length, notificationsBefore + 1);
+    const replayReceipt = taskResultEvents.findLast(event => event.taskId === "record-batch-replay-task" && event.data.results?.[0]?.success);
+    assert.strictEqual(replayReceipt.data.results[0].executionToken, "token-batch", "复用结果必须按新请求的令牌回执");
+    assert.strictEqual(replayReceipt.data.results[0].publishedAt, replayResult.publishedAt);
+
+    const cleanedSourceResult = await handlePublishVideo({
+      taskId: "record-cleaned-source-replay",
+      data: { ...replayData, videoPath: path.join(tempDir, "already-cleaned.mp4") },
+    }, wsClient);
+    assert.strictEqual(cleanedSourceResult.success, true, "源视频已清理时应直接返回已有成功结果");
+    assert.strictEqual(capturedPublishPayloads.length, beforeBatchReplay);
     const record = readRecords()[0];
     const snapshot = await handleGetPublishTaskStatus({ taskId: "snapshot-test", data: { matrixTaskId: record.taskId } }, wsClient);
     const snapshotItem = snapshot.results.find((item) => item.id === record.id);
@@ -1011,10 +1037,71 @@ async function main() {
     }, wsClient);
     assert.strictEqual(readRecords().length, 2, "同素材的不同发布项仍需独立保存");
     assert.notStrictEqual(capturedPublishPayloads.at(-1).id, originalRecord.id);
+
+    const unknownPhone = "unknown-result-account";
+    pageFailuresByPhone.set(unknownPhone, { status: false, nonRetryable: true, confirmationUnknown: true, message: "模拟确认未知" });
+    await assert.rejects(handlePublishVideo({ taskId: "unknown-result-task", data: {
+      matrixTaskId: "unknown-result-task", itemId: "unknown-result-item", idempotencyKey: "unknown-result-key",
+      executionToken: "unknown-token", phone: unknownPhone, platform, videoPath: firstVideoPath, title: "Unknown",
+    } }, wsClient), /模拟确认未知/);
+    const failedSnapshot = await handleGetPublishTaskStatus({ taskId: "unknown-result-snapshot", data: { matrixTaskId: "unknown-result-task" } }, wsClient);
+    assert.strictEqual(failedSnapshot.results[0].confirmationUnknown, true, "即时发布失败的快照必须保留待核验标记");
+    pageFailuresByPhone.delete(unknownPhone);
+
+    const batchUnknownPhone = "unknown-batch-account";
+    pageFailuresByPhone.set(batchUnknownPhone, { status: false, nonRetryable: true, confirmationUnknown: true, message: "模拟批量确认未知" });
+    const unknownBatch = await handlePublishVideos({ taskId: "unknown-batch-task", data: {
+      platforms: [platform], accounts: [{ id: "unknown-batch-account", phone: batchUnknownPhone, platform }],
+      videos: [{ id: "unknown-video", filePath: firstVideoPath }],
+      publishItems: [{ itemId: "unknown-batch-item", idempotencyKey: "unknown-batch-key",
+        accountId: "unknown-batch-account", phone: batchUnknownPhone, platform,
+        videoId: "unknown-video", videoPath: firstVideoPath, captionText: "Unknown batch" }],
+    } }, wsClient);
+    assert.strictEqual(unknownBatch.results[0].confirmationUnknown, true);
+    const unknownBatchSnapshot = await handleGetPublishTaskStatus({ taskId: "unknown-batch-snapshot", data: { matrixTaskId: "unknown-batch-task" } }, wsClient);
+    assert.strictEqual(unknownBatchSnapshot.results[0].confirmationUnknown, true, "批量发布失败的快照必须保留待核验标记");
+    pageFailuresByPhone.delete(batchUnknownPhone);
   } finally {
     publishStore = null;
     publishFailuresByPhone.delete(replayPhone);
   }
+
+  // 混合分散任务首次失败后，自动重试与单条重发到达同一共用入口。
+  const racePhone = "mixed-retry-race";
+  const raceItemId = "mixed-retry-race-item";
+  retryableFailuresByPhone.set(racePhone, 1);
+  const beforeRace = capturedPublishPayloads.length;
+  const raceBatch = handlePublishVideos({ taskId: "mixed-race-batch", data: {
+    scheduleMode: "immediate", scheduleMixDistribution: true, platforms: [platform],
+    accounts: [{ id: "race-account", phone: racePhone, platform }],
+    videos: [{ id: "race-video", filePath: firstVideoPath }],
+    publishItems: [{ itemId: raceItemId, idempotencyKey: "mixed-race-key", accountId: "race-account",
+      phone: racePhone, platform, videoId: "race-video", videoPath: firstVideoPath,
+      captionText: "Mixed race", scheduledPublishAt: Date.now() - 1000 }],
+  } }, wsClient);
+  const waitUntil = async (condition) => {
+    const deadline = Date.now() + 5000;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error("等待重复发布回归测试条件超时");
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  };
+  await waitUntil(() => progressEvents.some(event => event.taskId === "mixed-race-batch" && event.message.includes("自动重试")));
+  heldPublishesByPhone.set(racePhone, null);
+  await waitUntil(() => typeof heldPublishesByPhone.get(racePhone) === "function");
+  const raceSingle = handlePublishVideo({ taskId: "mixed-race-single", data: {
+    itemId: raceItemId, idempotencyKey: "mixed-race-key", phone: racePhone,
+    platform, videoPath: firstVideoPath, title: "Mixed race",
+  } }, wsClient);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(capturedPublishPayloads.length, beforeRace + 2, "失败后仅有一次有效重试，单条指令必须复用");
+  heldPublishesByPhone.get(racePhone)();
+  const [batchResult, singleResult] = await Promise.all([raceBatch, raceSingle]);
+  assert.strictEqual(batchResult.successCount, 1);
+  assert.strictEqual(singleResult.success, true);
+  assert.strictEqual(singleResult.data.taskId, "mixed-race-single");
+  assert.strictEqual(singleResult.data.publishReused, true);
+  heldPublishesByPhone.delete(racePhone);
 
   console.log("test-websocket-publish-videos passed");
 }
@@ -1026,4 +1113,6 @@ main()
   })
   .finally(() => {
     Module._load = originalLoad;
+    assert.ok(executionDir.startsWith(path.join(os.tmpdir(), "matrix-ws-execution-")));
+    fs.rmSync(executionDir, { recursive: true, force: true });
   });

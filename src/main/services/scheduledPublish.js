@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import { ipcMain } from "electron";
 import ptConfig from "../config/ptConfig";
-import { runPuppeteerTask } from "./puppeteerFile";
+import { runPuppeteerTask, getPublishExecutionResult } from "./puppeteerFile";
 import { changeData } from "../server/utils";
 import { normalizeCreativeStatement } from "../../shared/creativeStatement.js";
 import { isRemotePublishFile, resolvePublishFile } from "./resolvePublishFile";
@@ -147,6 +147,10 @@ export function buildTaskPayloadFromRecord(record) {
   }
   return {
     taskId: Date.now() + Math.random(),
+    matrixTaskId: record.matrixTaskId,
+    matrixItemId: record.matrixItemId || record.itemId,
+    idempotencyKey: record.idempotencyKey,
+    executionToken: record.executionToken,
     bookName: record.bookName || record.textOtherName || "",
     textType: record.textType || "local",
     data: {
@@ -360,7 +364,7 @@ function finishScheduledRecord(record, payload) {
     return;
   }
   const ok = payload && payload.status === true && payload.confirmationUnknown !== true;
-  if (ok) {
+  if (ok && !payload.publishReused) {
     notifyPublishSuccess({
       phone: record.phone,
       platform: record.pt,
@@ -374,7 +378,7 @@ function finishScheduledRecord(record, payload) {
     publishFailCount: ok ? 0 : 1,
     lastPublishMessage:
       (payload && payload.message) || (ok ? "发布成功" : "发布失败"),
-    lastPublishAt: Date.now(),
+    lastPublishAt: ok ? Number(payload.publishedAt) || Date.now() : Date.now(),
   });
 }
 
@@ -393,6 +397,12 @@ function executeScheduledRecord(record) {
 
 async function executeScheduledRecordAsync(record) {
   if (schedulerStopped || !record || !record.id) return;
+
+  const savedResult = getPublishExecutionResult(record);
+  if (savedResult) {
+    finishScheduledRecord(record, { ...savedResult, publishReused: true });
+    return;
+  }
 
   let publishFilePath = record.filePath;
 
@@ -493,6 +503,11 @@ export function schedulePublishRecord(record, nowMs = Date.now()) {
     clearTimeout(scheduledTimers.get(key));
     scheduledTimers.delete(key);
   }
+  const savedResult = getPublishExecutionResult(record);
+  if (savedResult) {
+    finishScheduledRecord(record, { ...savedResult, publishReused: true });
+    return;
+  }
   if (isExpiredScheduledRecord(record, nowMs)) {
     updateRecord(record, {
       publishStatus: "expired",
@@ -520,7 +535,7 @@ export function refreshScheduledPublishScheduler() {
   if (schedulerStopped) return;
   const nowMs = Date.now();
   listScheduledRecords().forEach((record) => {
-    if (record.textType === "article" || (record.filePath && !isRemotePublishFile(record.filePath) && fs.existsSync(record.filePath))) {
+    if (getPublishExecutionResult(record) || record.textType === "article" || (record.filePath && !isRemotePublishFile(record.filePath) && fs.existsSync(record.filePath))) {
       schedulePublishRecord(record, nowMs);
       return;
     }
