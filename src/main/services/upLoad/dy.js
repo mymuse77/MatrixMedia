@@ -18,7 +18,7 @@ import {
   waitForDyPublishConfirmation,
 } from "./dyPublishConfirmation.js";
 import { revealPublishVerificationWindow } from "../publishWindowPresentation.js";
-import { inspectDyLocationPick, pickFirstDyLocation } from "./dyLocationPicker.js";
+import { clearDyLocation, inspectDyLocationPick, pickFirstDyLocation } from "./dyLocationPicker.js";
 import { replaceDyDescription } from "./dyDescription.js";
 import { clickDyPublish } from "./dyPublishSubmit.js";
 
@@ -1010,7 +1010,7 @@ async function selectDyLocationWithRetry(page, data) {
     } catch (error) {
       throwIfPublishCanceled(page);
       if (error?.dyLocationSelectionAttempted || error?.nonRetryable) {
-        // 点击后未确认，或无结果后清理失败时停止，不能重新搜索换选。
+        // 地点操作本身发生异常时停止重试，避免重新搜索换选其他地点。
         error.nonRetryable = true;
         throw error;
       }
@@ -1234,13 +1234,14 @@ export default async function (page, data, window, event, _finish, task = {}) {
     if (locationSelection.selected) {
       const locationState = await page.evaluate(inspectDyLocationPick, {
         selected: locationSelection.label,
+      }).catch((error) => {
+        throwIfPublishCanceled(page);
+        console.warn("[dy] 发布前无法检查地点状态:", error?.message || error);
+        return { accepted: false };
       });
       if (!locationState.accepted) {
-        const error = new Error(
-          `发布前地理位置未确认选中，已停止发布：${locationSelection.label}；${JSON.stringify(locationState)}`,
-        );
-        error.nonRetryable = true;
-        throw error;
+        const cleared = await clearDyLocation(page);
+        console.warn(`[dy] 发布前地点状态异常，${cleared ? "已清空地点" : "无法确认地点已清空"}，继续发布：${locationSelection.label}；${JSON.stringify(locationState)}`);
       }
     }
 

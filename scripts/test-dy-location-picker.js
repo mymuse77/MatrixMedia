@@ -5,7 +5,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { inspectDyLocationPick, pickFirstDyLocation } = require("../src/main/services/upLoad/dyLocationPicker.js");
+const { clearDyLocation, inspectDyLocationPick, pickFirstDyLocation } = require("../src/main/services/upLoad/dyLocationPicker.js");
 
 // 浏览器回调使用可控的 DOM 和时钟执行，覆盖选项顺序及点击后的真实状态转换。
 class Element {
@@ -115,7 +115,24 @@ async function withPage(state, onClick, action) {
   const page = {
     $: async (selector) => {
       const element = state.document.querySelector(selector);
-      return element ? { focus: async () => { if (!state.blockFocus) state.document.activeElement = element; } } : null;
+      if (!element) return null;
+      const handle = { focus: async () => { if (!state.blockFocus) state.document.activeElement = element; } };
+      if (element === state.control) {
+        handle.hover = async () => {};
+        handle.$ = async (innerSelector) => {
+          if (innerSelector === ".semi-select-clear") {
+            if (state.blockClearSelected) return null;
+            return { click: async () => {
+              state.clearClicks = (state.clearClicks || 0) + 1;
+              state.label.setAttribute("class", "semi-select-selection-text semi-select-selection-placeholder");
+              state.label.text = "输入地理位置";
+            } };
+          }
+          const child = element.querySelector(innerSelector);
+          return child ? { focus: async () => { if (!state.blockFocus) state.document.activeElement = child; } } : null;
+        };
+      }
+      return handle;
     },
     evaluate: async (callback, args) => vm.runInNewContext(`(${callback.toString()})`, {
       document: state.document,
@@ -179,21 +196,25 @@ async function main() {
         assert.deepStrictEqual(state.clicks, ["东风康明斯"]);
       });
     }],
-    ["候选层关闭但仍是占位符时不能误报选中", async () => {
+    ["候选层关闭但仍是占位符时清空地点并跳过", async () => {
       const state = fixture();
       await withPage(state, () => {
         state.popup.hidden = true;
         state.control.setAttribute("class", "semi-select");
         state.input.removeAttribute("data-mm-dy-location");
       }, async (page) => {
-        await assert.rejects(loadRetry(page, state)(page, { data: { address: state.keyword } }), (error) => error.nonRetryable === true);
+        const result = await loadRetry(page, state)(page, { data: { address: state.keyword } });
+        assert.strictEqual(result.reason, "selection-unconfirmed");
+        assert.strictEqual(state.input.value, "");
         assert.strictEqual(state.clicks.length, 1);
       });
     }],
-    ["显示的已选名称与点击首条不符时必须停止发布", async () => {
+    ["显示的已选名称与点击首条不符时清除后跳过", async () => {
       const state = fixture();
       await withPage(state, () => { state.accept({ selected: "其它地址" }); }, async (page) => {
-        await assert.rejects(loadRetry(page, state)(page, { data: { address: state.keyword } }), (error) => error.nonRetryable === true);
+        const result = await loadRetry(page, state)(page, { data: { address: state.keyword } });
+        assert.strictEqual(result.reason, "selection-unconfirmed");
+        assert.strictEqual(state.clearClicks, 1);
         assert.strictEqual(state.clicks.length, 1);
       });
     }],
@@ -244,15 +265,47 @@ async function main() {
         assert.deepStrictEqual(state.clicks, ["首条搜索数据"]);
       });
     }],
-    ["已填写地址但点选未确认时必须报错，不能继续发布或换选", async () => {
+    ["首次10秒未确认时再点击同一选项，第二次5秒内成功", async () => {
+      const state = fixture();
+      state.onWait = (now) => { if (now >= 14_800) state.accept(); };
+      await withPage(state, () => {}, async (page) => {
+        const result = await loadRetry(page, state)(page, { data: { address: state.keyword } });
+        assert.strictEqual(result.selected, true);
+        assert.deepStrictEqual(state.clicks, ["东风康明斯", "东风康明斯"]);
+        assert.strictEqual(state.searches, 1);
+      });
+    }],
+    ["两次等待后仍未确认时清空地址并继续发布", async () => {
       const state = fixture();
       let waited = 0;
       state.onWait = (now) => { waited = now; };
       await withPage(state, () => {}, async (page) => {
-        await assert.rejects(loadRetry(page, state)(page, { data: { address: state.keyword } }), (error) => error.dyLocationSelectionAttempted === true && error.nonRetryable === true);
-        assert.strictEqual(waited, 10_000);
+        const result = await loadRetry(page, state)(page, { data: { address: state.keyword } });
+        assert.strictEqual(result.reason, "selection-unconfirmed");
+        assert.strictEqual(waited, 15_200);
         assert.strictEqual(state.searches, 1);
         assert.strictEqual(state.resets, 0);
+        assert.strictEqual(state.clicks.length, 2);
+        assert.strictEqual(state.input.value, "");
+      });
+    }],
+    ["重试时首条候选变化，不点击其他地点", async () => {
+      const state = fixture();
+      state.onWait = (now) => { if (now === 10_000) state.rows[0].querySelector("[class*='name-']").text = "变更后的地点"; };
+      await withPage(state, () => {}, async (page) => {
+        const result = await pickFirstDyLocation(page, state.keyword);
+        assert.strictEqual(result.reason, "selection-unconfirmed");
+        assert.deepStrictEqual(state.clicks, ["东风康明斯"]);
+        assert.strictEqual(state.input.value, "");
+      });
+    }],
+    ["未确认地点无法清空时记录状态并继续发布", async () => {
+      const state = fixture();
+      state.blockClearSelected = true;
+      await withPage(state, () => { state.accept({ selected: "其它地址" }); }, async (page) => {
+        const result = await pickFirstDyLocation(page, state.keyword);
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(result.locationCleared, false);
         assert.strictEqual(state.clicks.length, 1);
       });
     }],
@@ -295,35 +348,45 @@ async function main() {
         assert.strictEqual(state.input.value, state.keyword);
       });
     }],
-    ["无结果但搜索词清空失败时停止，不重新搜索或继续发布", async () => {
+    ["无结果但搜索词清空失败时不重新搜索，继续发布", async () => {
       const state = fixture([]);
       state.blockClear = true;
       await withPage(state, () => { throw new Error("不能点击"); }, async (page) => {
-        await assert.rejects(loadRetry(page, state)(page, {}),
-          error => error.nonRetryable === true && /清理抖音地点失败/.test(error.message));
+        const result = await loadRetry(page, state)(page, {});
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(result.locationCleared, false);
         assert.strictEqual(state.input.value, state.keyword);
         assert.strictEqual(state.searches, 1);
         assert.strictEqual(state.resets, 0);
       });
     }],
-    ["清理前必须确认搜索框焦点，避免删除其它表单内容", async () => {
+    ["搜索框未获得焦点时不删除其它表单内容并继续发布", async () => {
       const state = fixture([]);
       state.blockFocus = true;
       await withPage(state, () => { throw new Error("不能点击"); }, async (page) => {
-        await assert.rejects(loadRetry(page, state)(page, {}),
-          error => error.nonRetryable === true && /未获得焦点/.test(error.message));
+        const result = await loadRetry(page, state)(page, {});
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(result.locationCleared, false);
         assert.strictEqual(state.input.value, state.keyword);
         assert.strictEqual(state.searchSelected, undefined);
       });
     }],
-    ["恢复的已选地点未清除时不能假装无地点发布", async () => {
+    ["已选地点未清除时保留未确认标记并继续发布", async () => {
       const state = fixture([]);
       state.label.setAttribute("class", "semi-select-selection-text");
       state.label.text = "旧地点";
+      state.blockClearSelected = true;
       await withPage(state, () => { throw new Error("不能点击"); }, async (page) => {
-        await assert.rejects(loadRetry(page, state)(page, {}),
-          error => error.nonRetryable === true && /清理抖音地点失败/.test(error.message));
+        const result = await loadRetry(page, state)(page, {});
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(result.locationCleared, false);
         assert.strictEqual(state.searches, 1);
+      });
+    }],
+    ["地点控件缺失时记录清理未确认，不抛出异常", async () => {
+      const state = fixture();
+      await withPage(state, () => {}, async (page) => {
+        assert.strictEqual(await clearDyLocation(page), false);
       });
     }],
     ["第一条被遮挡时不能越过它选择第二条", async () => {

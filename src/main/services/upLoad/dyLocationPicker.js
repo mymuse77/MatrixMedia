@@ -52,23 +52,38 @@ export function inspectDyLocationPick({ selected }) {
   };
 }
 
-async function clearEmptyDyLocationSearch(page) {
+export async function clearDyLocation(page) {
   try {
-    const input = await page.$("[data-mm-dy-location='1']");
-    if (!input) throw new Error("未找到地点搜索框");
-    await input.focus();
-    const focused = await page.evaluate(() =>
-      document.activeElement === document.querySelector("[data-mm-dy-location='1']"),
-    );
-    if (!focused) throw new Error("地点搜索框未获得焦点");
-    const modifier = process.platform === "darwin" ? "Meta" : "Control";
-    await page.keyboard.down(modifier);
-    try {
-      await page.keyboard.press("KeyA");
-    } finally {
-      await page.keyboard.up(modifier);
+    const control = await page.$("[data-mm-dy-location-control='1']");
+    if (!control) throw new Error("未找到地点控件");
+    const selected = await page.evaluate(() => {
+      const node = document.querySelector("[data-mm-dy-location-control='1']");
+      const label = node && node.querySelector(".semi-select-selection-text");
+      return !!label && !label.classList.contains("semi-select-selection-placeholder");
+    });
+    if (selected) {
+      await control.hover();
+      const clear = await control.$(".semi-select-clear");
+      if (!clear) throw new Error("未找到已选地点的清除按钮");
+      await clear.click();
     }
-    await page.keyboard.press("Backspace");
+    const input = await control.$("input, textarea, [contenteditable='true']");
+    if (input) {
+      await input.focus();
+      const focused = await page.evaluate(() => {
+        const node = document.querySelector("[data-mm-dy-location-control='1']");
+        return !!node && node.contains(document.activeElement);
+      });
+      if (!focused) throw new Error("地点搜索框未获得焦点");
+      const modifier = process.platform === "darwin" ? "Meta" : "Control";
+      await page.keyboard.down(modifier);
+      try {
+        await page.keyboard.press("KeyA");
+      } finally {
+        await page.keyboard.up(modifier);
+      }
+      await page.keyboard.press("Backspace");
+    }
     await page.keyboard.press("Escape");
     await page.evaluate(() => {
       const active = document.activeElement;
@@ -88,13 +103,17 @@ async function clearEmptyDyLocationSearch(page) {
           label.classList.contains("semi-select-selection-placeholder") &&
           !control.classList.contains("semi-select-open");
       });
-      if (cleared) return;
+      if (cleared) return true;
     } while (Date.now() < deadline);
     throw new Error("搜索词或已选地点仍有残留");
   } catch (cause) {
-    const error = new Error(`无搜索结果时清理抖音地点失败，已停止发布：${cause.message}`);
-    error.nonRetryable = true;
-    throw error;
+    console.warn(`[dy] 无法确认地点已清空，将继续发布：${cause?.message || cause}`);
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.evaluate(() => {
+      const active = document.activeElement;
+      if (active && typeof active.blur === "function") active.blur();
+    }).catch(() => {});
+    return false;
   }
 }
 
@@ -112,30 +131,39 @@ export async function pickFirstDyLocation(page, keyword, { timeoutMs = 15_000 } 
       await page.waitForTimeout(300);
       continue;
     }
-    // 从此处起，无论确认结果如何，都不允许重新搜索、换选另一条地点。
+    // 只重试同一个候选，避免误选其他地点。
     try {
       await page.mouse.click(first.x, first.y);
       console.log("[dy] 已点击地理位置搜索结果第一条:", first.optionText);
-      const confirmDeadline = Date.now() + 10_000;
       let state;
-      do {
-        await page.waitForTimeout(200);
-        state = await page.evaluate(inspectDyLocationPick, { selected: first.selected });
-        if (state.accepted) {
-          console.log("[dy] 已确认地点控件显示首条地点:", state.selectedText);
-          return { selected: true, label: first.selected };
+      for (const waitMs of [10_000, 5_000]) {
+        if (waitMs === 5_000) {
+          console.warn("[dy] 地点首次确认超时，重试一次:", first.selected);
+          const retry = await page.evaluate(findFirstDyLocationOption, keyword);
+          if (retry.ok && retry.selected === first.selected) await page.mouse.click(retry.x, retry.y);
         }
-      } while (Date.now() < confirmDeadline);
-      throw new Error(`首条地点未确认选中，已停止发布：${first.selected}；${JSON.stringify(state)}`);
+        const confirmDeadline = Date.now() + waitMs;
+        do {
+          await page.waitForTimeout(200);
+          state = await page.evaluate(inspectDyLocationPick, { selected: first.selected });
+          if (state.accepted) {
+            console.log("[dy] 已确认地点控件显示首条地点:", state.selectedText);
+            return { selected: true, label: first.selected };
+          }
+        } while (Date.now() < confirmDeadline);
+      }
+      const cleared = await clearDyLocation(page);
+      console.warn(`[dy] 地点未确认，${cleared ? "已清空地点" : "无法确认地点已清空"}，继续发布：${first.selected}；${JSON.stringify(state)}`);
+      return { selected: false, skipped: true, reason: "selection-unconfirmed", locationCleared: cleared };
     } catch (error) {
       error.dyLocationSelectionAttempted = true;
       throw error;
     }
   }
   if (lastReason === "no-search-options" && !optionFailure) {
-    await clearEmptyDyLocationSearch(page);
-    console.warn(`[dy] 地点搜索无结果，已清空并跳过地点，继续发布：${keyword}`);
-    return { selected: false, skipped: true, reason: "no-search-options" };
+    const cleared = await clearDyLocation(page);
+    console.warn(`[dy] 地点搜索无结果，${cleared ? "已清空地点" : "无法确认地点已清空"}，继续发布：${keyword}`);
+    return { selected: false, skipped: true, reason: "no-search-options", locationCleared: cleared };
   }
   throw new Error(`未找到抖音地点搜索结果：${keyword}（${optionFailure || lastReason}）`);
 }
