@@ -116,7 +116,7 @@ export async function pickFirstDyLocation(page, keyword, { timeoutMs = 15_000 } 
     try {
       await page.mouse.click(first.x, first.y);
       console.log("[dy] 已点击地理位置搜索结果第一条:", first.optionText);
-      const confirmDeadline = Date.now() + 2_000;
+      const confirmDeadline = Date.now() + 10_000;
       let state;
       do {
         await page.waitForTimeout(200);

@@ -1,6 +1,6 @@
 "use strict";
 
-require("@babel/register")({ extensions: [".js"], ignore: [/node_modules/] });
+require("@babel/register")({ extensions: [".js"], ignore: [/node_modules/], plugins: ["@babel/plugin-transform-modules-commonjs"] });
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
@@ -221,9 +221,9 @@ async function main() {
         assert.strictEqual(state.input.value, state.keyword);
       });
     }],
-    ["候选层延迟关闭时持续确认，不因700毫秒快照误重试", async () => {
+    ["候选层延迟关闭时最多等待10秒确认，不重复点击", async () => {
       const state = fixture();
-      state.onWait = (now) => { if (now >= 1_200) state.accept(); };
+      state.onWait = (now) => { if (now >= 9_800) state.accept(); };
       await withPage(state, () => {}, async (page) => {
         assert.strictEqual((await loadRetry(page, state)(page, {})).selected, true);
         assert.strictEqual(state.searches, 1);
@@ -246,8 +246,11 @@ async function main() {
     }],
     ["已填写地址但点选未确认时必须报错，不能继续发布或换选", async () => {
       const state = fixture();
+      let waited = 0;
+      state.onWait = (now) => { waited = now; };
       await withPage(state, () => {}, async (page) => {
         await assert.rejects(loadRetry(page, state)(page, { data: { address: state.keyword } }), (error) => error.dyLocationSelectionAttempted === true && error.nonRetryable === true);
+        assert.strictEqual(waited, 10_000);
         assert.strictEqual(state.searches, 1);
         assert.strictEqual(state.resets, 0);
         assert.strictEqual(state.clicks.length, 1);
