@@ -23,6 +23,8 @@ export async function capturePublishFailureDiagnostics({
   stage,
   error,
   pageSnapshot,
+  submissionTrace,
+  fullPage = false,
 }) {
   const result = {
     screenshotPath: "",
@@ -61,7 +63,7 @@ export async function capturePublishFailureDiagnostics({
     await page.screenshot({
       path: screenshotPath,
       type: "png",
-      fullPage: false,
+      fullPage,
     });
     result.screenshotPath = screenshotPath;
   } catch (screenshotError) {
@@ -81,6 +83,7 @@ export async function capturePublishFailureDiagnostics({
       attempt: data?.mmCurrentAttempt || null,
       error: error?.message || String(error || ""),
       page: pageSnapshot || null,
+      ...(submissionTrace ? { submissionTrace } : {}),
       screenshotPath: result.screenshotPath,
     };
     await fs.promises.writeFile(

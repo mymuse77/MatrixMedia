@@ -21,6 +21,7 @@ import { revealPublishVerificationWindow } from "../publishWindowPresentation.js
 import { clearDyLocation, inspectDyLocationPick, pickFirstDyLocation } from "./dyLocationPicker.js";
 import { replaceDyDescription } from "./dyDescription.js";
 import { clickDyPublish } from "./dyPublishSubmit.js";
+import { observeDySubmitRequests } from "./dySubmitDiagnostics.js";
 
 const DY_PREFLIGHT_TIMEOUT_MS = 60 * 1000;
 const DY_UPLOAD_INPUT_TIMEOUT_MS = 60 * 1000;
@@ -1034,6 +1035,7 @@ export default async function (page, data, window, event, _finish, task = {}) {
   const isDraftMode =
     data.publishMode === "draft" || data.publishToDraft === true;
   let publishSubmitted = false;
+  let submitTrace = null;
   const stage = (value, options) => task.setStage?.(value, options);
 
   // 统一失败上报：event.reply("puppeteerFile-done", {status:false,...}) 在
@@ -1057,12 +1059,16 @@ export default async function (page, data, window, event, _finish, task = {}) {
       e?.dyPageSnapshot ||
       e?.dyPublishConfirmation ||
       (await inspectDyPublishPage(page).catch(() => null));
+    const submissionTrace = submitTrace?.snapshot();
+    if (submissionTrace) console.info('[dy] 发布提交诊断:', JSON.stringify(submissionTrace));
     const diagnostic = await capturePublishFailureDiagnostics({
       page,
       data,
       stage,
       error: e,
       pageSnapshot,
+      submissionTrace,
+      fullPage: e?.code === 'publish_confirmation_timeout',
     });
     event.reply("puppeteerFile-done", {
       ...data,
@@ -1248,6 +1254,8 @@ export default async function (page, data, window, event, _finish, task = {}) {
     console.log("[dy] 配置完成，准备点击发布");
     stage("定位发布按钮");
     await clickDyPublish(page, isDraftMode, () => {
+      submitTrace = observeDySubmitRequests(page);
+      task.setSubmissionTraceProvider?.(() => submitTrace.snapshot());
       publishSubmitted = true;
       task.markSubmitted?.();
     });
@@ -1263,6 +1271,7 @@ export default async function (page, data, window, event, _finish, task = {}) {
       publishTimeoutMs: data.publishTimeoutMs,
       onSnapshot: (snapshot, meta) => {
         if (!snapshot) return;
+        task.setSnapshot?.(snapshot);
         console.log(
           `[dy] 发布确认状态: ${snapshot.state}，已等待 ${Math.round(
             meta.elapsedMs / 1000,
@@ -1300,5 +1309,7 @@ export default async function (page, data, window, event, _finish, task = {}) {
     maybeClosePublishWindow(data, window);
   } catch (e) {
     await reportFailure("上传失败", e);
+  } finally {
+    submitTrace?.stop();
   }
 }

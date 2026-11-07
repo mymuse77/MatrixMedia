@@ -77,6 +77,7 @@ async function main() {
   const { createPublishWatchdog } = await load("publishWatchdog");
   const { classifyDyUploadSnapshot, inspectDyUploadState, waitForDyUploadProcessing } = await load("dyUploadState");
   const { clickDyPublish } = await load("dyPublishSubmit");
+  const { waitForDyPublishConfirmation } = await load("dyPublishConfirmation");
   checkWatchdog(createPublishWatchdog);
   const preview = { visible: true, hasSource: true, hasSlider: true, readyState: 0, duration: 0 };
   assert.strictEqual(classifyDyUploadSnapshot({ videos: [preview] }), "ready");
@@ -93,7 +94,7 @@ async function main() {
   assert.strictEqual(classifyDyUploadSnapshot({ ...editableTranscoding, failure: "视频转码失败" }), "failed");
 
   // 执行真正的页面采集函数：其他 CDN 和新增包装层不应阻塞识别。
-  const saved = { document: global.document, location: global.location, getComputedStyle: global.getComputedStyle };
+  const saved = { document: global.document, location: global.location, window: global.window, getComputedStyle: global.getComputedStyle };
   try {
     const body = { innerText: "保存权限" };
     const container = { parentElement: body, querySelector: () => ({}) };
@@ -104,14 +105,18 @@ async function main() {
     let publishControls = false;
     let previewVisible = true;
     const control = { disabled: false, getBoundingClientRect: () => ({ width: 100, height: 30 }) };
-    const submit = { isConnected: true, disabled: false, ariaDisabled: false, getBoundingClientRect: control.getBoundingClientRect,
-      matches: () => submit.disabled, getAttribute: () => submit.ariaDisabled ? "true" : null, closest: () => null };
+    const submit = { isConnected: true, disabled: false, ariaDisabled: false,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 30, width: 100, height: 30 }),
+      matches: () => submit.disabled, getAttribute: () => submit.ariaDisabled ? "true" : null, closest: () => null,
+      scrollIntoView() {}, contains: (node) => node === submit };
+    let covered = false;
     global.document = { body, querySelectorAll: (selector) => selector === "video" ? previewVisible ? [video] : []
       : selector.includes('role="progressbar"') && progressBar ? [progressBar]
       : publishControls && selector === ".semi-input" ? [control]
       : publishControls && selector === "#popover-tip-container" ? [submit] : [],
-      querySelector: () => publishControls ? submit : null };
+      querySelector: () => publishControls ? submit : null, elementFromPoint: () => covered ? {} : submit };
     global.location = { href: "https://creator.douyin.com/" };
+    global.window = { innerWidth: 1024, innerHeight: 768 };
     global.getComputedStyle = () => ({ display: "block", visibility: "visible" });
     const snapshot = await inspectDyUploadState({ evaluate: async (fn) => fn() });
     assert.strictEqual(snapshot.state, "ready");
@@ -168,6 +173,33 @@ async function main() {
       assert.strictEqual(marked, 1);
       assert.strictEqual(clicks, 1);
       assert.ok(waits >= 2, "必须等待按钮从禁用变为可用");
+      now = 0; waits = 0; marked = 0; clicks = 0; covered = true;
+      submitPage.waitForTimeout = async (ms) => { now += ms; waits++; covered = false; };
+      await clickDyPublish(submitPage, false, () => { marked++; });
+      assert.strictEqual(waits, 1, "遮挡时先等待一次，不能提前提交");
+      assert.strictEqual(clicks, 1);
+      assert.strictEqual(marked, 1);
+      now = 0; waits = 0; marked = 0; clicks = 0; covered = true;
+      submitPage.waitForTimeout = async (ms) => { now += ms; waits++; };
+      await assert.rejects(clickDyPublish(submitPage, false, () => { marked++; }),
+        error => error.nonRetryable === true && /尚未提交发布/.test(error.message));
+      assert.strictEqual(waits, 1);
+      assert.strictEqual(marked, 0);
+      assert.strictEqual(clicks, 0, "两次点击检查均被遮挡时不得提交");
+      now = 0; waits = 0; marked = 0; clicks = 0; covered = false;
+      submitPage.$ = async () => ({ evaluate: async (fn) => fn(submit), click: async () => {
+        clicks++; throw new Error("模拟点击调用结果不明");
+      } });
+      await assert.rejects(clickDyPublish(submitPage, false, () => { marked++; }), /结果不明/);
+      assert.strictEqual(marked, 1);
+      assert.strictEqual(clicks, 1, "一旦调用点击，未知结果不能再自动点击一次");
+      now = 0; marked = 0; clicks = 0;
+      submitPage.$ = async () => ({ evaluate: async (fn) => fn(submit), click: async () => { clicks++; } });
+      await clickDyPublish(submitPage, false, () => { marked++; });
+      submitPage.evaluate = async () => ({ url: "https://creator.douyin.com/creator-micro/content/post/video", messages: [] });
+      await assert.rejects(waitForDyPublishConfirmation(submitPage, { timeoutMs: 1000, intervalMs: 500 }),
+        error => error.confirmationUnknown === true && error.nonRetryable === true);
+      assert.strictEqual(clicks, 1, "点击后未收到确认时不得重发");
     } finally {
       Date.now = realNow;
     }

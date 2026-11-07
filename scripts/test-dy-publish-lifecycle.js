@@ -44,7 +44,7 @@ async function main() {
     ["./publishWindowPresentation.js", "exports.hidePublishWindowMenu=()=>{};"],
     ["./upLoad/closeWindow.js", "exports.skipCloseConfirmation=()=>{};"],
     ["./upLoad/publishDiagnostics.js", `exports.capturePublishFailureDiagnostics=async(args)=>{
-      global.__publishCaptures.push({closed:args.page.isClosed(),stage:args.stage,snapshot:args.pageSnapshot});
+      global.__publishCaptures.push({closed:args.page.isClosed(),stage:args.stage,snapshot:args.pageSnapshot,submissionTrace:args.submissionTrace});
       return {metadataPath:"test-diagnostic.json"};
     };`],
     ["./Type", `import {pollPageUntil} from "./src/main/services/upLoad/uploadTimeouts.js";
@@ -52,7 +52,10 @@ async function main() {
         if(data.mmPreflightOnly){event.reply("puppeteerFile-done",{...data,status:true,preflight:true});return;}
         if(data.scenario==="stall"||data.scenario==="submitted"){
           task.setSnapshot({progress:35});
-          if(data.scenario==="submitted")task.markSubmitted();
+          if(data.scenario==="submitted"){
+            task.setSubmissionTraceProvider(()=>({observing:true,events:[{method:"POST",httpStatus:503}]}));
+            task.markSubmitted();
+          }
           else task.setStage("等待视频上传完成");
           await pollPageUntil(page,()=>false,10800000);
           return;
@@ -120,6 +123,8 @@ async function main() {
     assert.strictEqual(unknown.confirmationUnknown, true);
     assert.match(unknown.message, /勿重复发布/);
     assert.strictEqual(submitted.replies.length, 1);
+    assert.strictEqual(global.__publishCaptures.at(-1).submissionTrace.events[0].httpStatus, 503,
+      "外层超时也应保留提交过程诊断");
 
     const crashed = start("crash");
     const crashResult = await crashed.result;

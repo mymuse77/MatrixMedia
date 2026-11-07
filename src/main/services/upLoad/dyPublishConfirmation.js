@@ -161,6 +161,12 @@ export async function inspectDyPublishConfirmation(page, options = {}) {
           .filter(Boolean),
       ),
     ].slice(0, 20);
+    const validationMessages = [...new Set(
+      [...document.querySelectorAll('.semi-form-field-error-message, [class*="form-item-error"], [class*="field-error-message"], [role="alert"]')]
+        .filter(isVisible)
+        .map((element) => String(element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 300))
+        .filter(Boolean),
+    )].slice(0, 20);
     const bodyText = String(document.body?.innerText || "")
       .replace(/\s+/g, " ")
       .trim()
@@ -170,6 +176,7 @@ export async function inspectDyPublishConfirmation(page, options = {}) {
       url: location.href,
       title: document.title || "",
       messages,
+      validationMessages,
       bodyText,
     };
   });

@@ -461,6 +461,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
   let finished = false;
   let activePage = null;
   let lastPageSnapshot = null;
+  let submissionTraceProvider = null;
   let currentStage = "初始化";
   let publishSubmitted = false;
   const failureListeners = [];
@@ -553,10 +554,14 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
       // 先留现场再关窗，诊断最多占用两秒，不能阻塞队列。
       let diagnosticTimer;
       try {
+        let submissionTrace;
+        try { submissionTrace = submissionTraceProvider?.(); } catch (_) { /* 诊断不能影响终止流程 */ }
+        if (submissionTrace) console.info('[dy] 发布提交诊断:', JSON.stringify(submissionTrace));
         diagnostic = await Promise.race([
           capturePublishFailureDiagnostics({
             page: activePage, data, stage: currentStage, error: new Error(message),
             pageSnapshot: { ...lastPageSnapshot, timing: watchdog?.snapshot() },
+            submissionTrace,
           }),
           new Promise((resolve) => { diagnosticTimer = setTimeout(resolve, 2000); }),
         ]);
@@ -620,6 +625,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
       rawLogStage(stage);
     },
     setSnapshot(snapshot) { lastPageSnapshot = snapshot; },
+    setSubmissionTraceProvider(provider) { submissionTraceProvider = provider; },
     uploadProgress(progress) {
       if (finished || terminating) return;
       watchdog?.progress();
@@ -880,6 +886,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
 
     try {
       lastPageSnapshot = null;
+      submissionTraceProvider = null;
       logStage("开始尝试", { attempt: currentAttempt, maxRetries });
       const proxyResult = await applyAccountProxyForTask({
         partition: data.partition,

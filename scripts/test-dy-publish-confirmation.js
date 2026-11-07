@@ -29,6 +29,7 @@ async function loadModule() {
 async function main() {
   const {
     classifyDyPublishConfirmationSnapshot,
+    inspectDyPublishConfirmation,
     resolveDyPublishConfirmationTimeoutMs,
     waitForDyPublishConfirmation,
   } = await loadModule();
@@ -127,6 +128,20 @@ async function main() {
     }),
     "verification_required",
   );
+
+  const original = { document: global.document, window: global.window, location: global.location };
+  try {
+    const fieldError = { textContent: "请选择封面", getBoundingClientRect: () => ({ width: 50, height: 20 }) };
+    global.document = { title: "发布视频", body: { innerText: "作品发布" },
+      querySelectorAll: (selector) => selector.includes("semi-form-field-error-message") ? [fieldError] : [] };
+    global.window = { getComputedStyle: () => ({ display: "block", visibility: "visible" }) };
+    global.location = { href: "https://creator.douyin.com/creator-micro/content/post/video" };
+    const snapshot = await inspectDyPublishConfirmation({ evaluate: async (fn) => fn() });
+    assert.deepStrictEqual(snapshot.validationMessages, ["请选择封面"], "保留表单校验提示以便排查提交失败");
+    assert.strictEqual(snapshot.state, "pending", "校验信息不能单独证明请求未提交");
+  } finally {
+    Object.assign(global, original);
+  }
 
   const confirmed = await waitForDyPublishConfirmation(
     {
