@@ -27,10 +27,6 @@ const FAILURE_PATTERNS = [
   "发布失败",
   "投稿失败",
   "保存失败",
-  "操作过于频繁",
-  "网络异常",
-  "系统繁忙",
-  "请稍后重试",
 ];
 const VERIFICATION_REQUIRED_PATTERNS = [
   "接收短信验证码",
@@ -96,13 +92,8 @@ export function classifyDyPublishConfirmationSnapshot(
   const successPatterns = isDraftMode
     ? DRAFT_SUCCESS_PATTERNS
     : PUBLISH_SUCCESS_PATTERNS;
-  const bodyFailurePatterns = FAILURE_PATTERNS.filter(
-    (pattern) => pattern !== "请稍后重试",
-  );
-  if (
-    includesAny(normalizedMessages, FAILURE_PATTERNS) ||
-    includesAny(normalizedBody, bodyFailurePatterns)
-  ) {
+  // 正文可能包含视频标题；通用网络提示也不能证明本次投稿被拒绝。
+  if (includesAny(normalizedMessages, FAILURE_PATTERNS)) {
     return "failed";
   }
   if (
@@ -238,7 +229,10 @@ export async function waitForDyPublishConfirmation(
       const message = lastSnapshot.messages?.[0] || "抖音返回发布失败";
       const error = new Error(message);
       error.name = "DyPublishConfirmationError";
-      error.code = "publish_rejected";
+      error.code = "publish_confirmation_failed";
+      // 页面报错无法证明平台未接受本次提交，保留防重复保护，等待核验。
+      error.confirmationUnknown = true;
+      error.nonRetryable = true;
       error.dyPublishConfirmation = lastSnapshot;
       throw error;
     }
@@ -257,7 +251,7 @@ export async function waitForDyPublishConfirmation(
     ? "publish_verification_timeout"
     : "publish_confirmation_timeout";
   error.verificationRequired = verificationRequired;
-  error.confirmationUnknown = !verificationRequired;
+  error.confirmationUnknown = true;
   // 点击发布后可能已经被平台接受，未知状态禁止盲目重试，避免重复发布。
   error.nonRetryable = true;
   error.dyPublishConfirmation = lastSnapshot;

@@ -135,6 +135,35 @@ function createPublishExecutionGate({ enqueueTask, store }) {
       return storeErrorResult();
     }
   }
+  function resolveUnknown(data, outcome, saveRecord = () => {}) {
+    if (!["published", "not_published"].includes(outcome)) throw new Error("无效的核验结果");
+    const keys = executionKeys(data);
+    if (!keys.length) throw new Error("缺少发布条目标识");
+    const previous = findSaved(keys);
+    if (!previous || !["unknown", "running"].includes(previous.state)) {
+      throw new Error("该条目不处于待核验状态，请刷新后重试");
+    }
+    const allKeys = [...new Set([...previous.keys, ...keys])];
+    if (findIn(active, allKeys)) throw new Error("该条目仍在排队或执行中，请等待结束后核验");
+    const verifiedAt = Date.now();
+    const result = outcome === "published"
+      ? { status: true, publishConfirmed: true, confirmationUnknown: false, publishedAt: verifiedAt, message: "人工核验：已发布" }
+      : { status: false, confirmationUnknown: false, message: "人工核验：未发布，允许从原任务重试" };
+    const saved = outcome === "published"
+      ? { identity: previous.identity, keys: allKeys, state: "success", result }
+      : null;
+    store.write(allKeys, saved);
+    try {
+      // 同步保存本地明细；失败则恢复保护，不能留下“界面待核验、实际已解锁”。
+      saveRecord(result, verifiedAt);
+    } catch (error) {
+      store.write(allKeys, previous);
+      throw error;
+    }
+    for (const key of allKeys) saved ? completed.set(key, saved) : completed.delete(key);
+    console.info("[publish-execution] 人工核验完成:", previous.identity, outcome);
+    return result;
+  }
   function enqueue(data, transport, onFinish, onQueueStatus) {
     const keys = executionKeys(data);
     if (!keys.length) return enqueueTask(data, transport, onFinish, onQueueStatus);
@@ -235,7 +264,7 @@ function createPublishExecutionGate({ enqueueTask, store }) {
     }
     return entry.control;
   }
-  return { enqueue, getResult };
+  return { enqueue, getResult, resolveUnknown };
 }
 
 module.exports = { createPublishExecutionGate, createPublishExecutionStore };

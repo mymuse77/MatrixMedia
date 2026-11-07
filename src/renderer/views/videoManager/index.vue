@@ -72,9 +72,13 @@
                     >
                     <el-tag
                       size="mini"
-                      :type="publishStatusType(sub.publishStatus)"
-                      >{{ publishStatusText(sub.publishStatus) }}</el-tag
+                      :type="sub.confirmationUnknown ? 'warning' : publishStatusType(sub.publishStatus)"
+                      >{{ sub.confirmationUnknown ? '待核验' : publishStatusText(sub.publishStatus) }}</el-tag
                     >
+                    <template v-if="sub.confirmationUnknown && (sub.matrixItemId || sub.idempotencyKey)">
+                      <el-button type="text" size="mini" :disabled="verifyingPublish" @click="verifyPublish(sub, index, 'published')">确认已发布</el-button>
+                      <el-button type="text" size="mini" :disabled="verifyingPublish" @click="verifyPublish(sub, index, 'not_published')">确认未发布</el-button>
+                    </template>
                   </div>
                 </div>
               </template>
@@ -149,6 +153,7 @@ export default {
       statusLoadingMap: {},
       loginData: {},
       showLoginDialog: false,
+      verifyingPublish: false,
     };
   },
   mounted() {
@@ -171,6 +176,28 @@ export default {
     this.loadRecords();
   },
   methods: {
+    async verifyPublish(record, date, outcome) {
+      if (this.verifyingPublish) return;
+      this.verifyingPublish = true;
+      try {
+        const published = outcome === "published";
+        await this.$confirm(
+          `请先核对${record.pt}账号「${record.phone}」的作品「${record.bt || record.selectedFile || ''}」。${published ? '确认已经发布，将记录为成功。' : '只有确认未发布时才能解除保护。操作后请从原发布任务重新发起；暂时查不到作品时请取消。'}`,
+          "人工核验发布结果",
+          { type: "warning", confirmButtonText: published ? "已核实，确认已发布" : "已核实，确认未发布", cancelButtonText: "取消" },
+        );
+        const result = await ipcRenderer.invoke("publish:verifyResult", {
+          id: record.id, date, lastPublishAt: record.lastPublishAt, outcome,
+        });
+        if (!result?.success) throw new Error(result?.message || "保存核验结果失败");
+        this.$message.success(result.result.message);
+        this.loadRecords();
+      } catch (error) {
+        if (error !== "cancel" && error !== "close") this.$message.error(error.message || "核验失败");
+      } finally {
+        this.verifyingPublish = false;
+      }
+    },
     copy: copyToClipboard,
     getStatusRowKey(row) {
       if (!row) return "";
@@ -310,6 +337,10 @@ export default {
     },
     async handleRepublish(row) {
       const details = (row && row.showAlltype) || [];
+      if (details.some(item => item.confirmationUnknown)) {
+        this.$message.warning("请先核验待确认条目的平台作品，再重新发布");
+        return;
+      }
       if (!details.length) {
         this.$message.warning("当前记录没有可重发的平台");
         return;

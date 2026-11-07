@@ -183,6 +183,13 @@ function changeData({ item, fileName, type }) {
 
   // list 数据
   switch (type) {
+    case "getById": {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(item.date || "") || !item.id) {
+        return { success: false, message: "请指定记录日期和 ID" };
+      }
+      const record = readDayData(filePath).find(obj => obj.id == item.id);
+      return record ? { success: true, data: record } : { success: false, message: "未找到发布记录" };
+    }
     case "add": {
       let list = readDayData(filePath);
       const newItem = {

@@ -30,6 +30,8 @@ import { isPlatformLoginUrl } from "../../shared/platformPageState.js";
 import { guardExternalNavigation } from "./navigationGuard.js";
 import { hidePublishWindowMenu } from "./publishWindowPresentation.js";
 import { createPublishExecutionGate, createPublishExecutionStore } from "./publishExecution.js";
+import { verifyPublishRecord } from "./publishVerification.js";
+import { changeData } from "../server/utils";
 
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 
@@ -379,6 +381,13 @@ export function getPublishNavigationFailureMessage(platform, error) {
  * 注册渲染进程 `puppeteerFile` IPC，与历史行为一致
  */
 export function registerPuppeteerIpc() {
+  ipcMain.handle("publish:verifyResult", (_event, args) => {
+    try {
+      return { success: true, result: verifyPublishRecord(args, publishExecutionGate, changeData) };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  });
   ipcMain.on("puppeteerFile", async (event, args) => {
     enqueueTask(args, createIpcTransport(event));
   });

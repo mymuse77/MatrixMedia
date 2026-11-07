@@ -70,8 +70,13 @@ async function main() {
     classifyDyPublishConfirmationSnapshot({
       messages: ["系统繁忙，请稍后重试"],
     }),
-    "failed",
+    "pending",
   );
+  for (const text of ["网络异常", "系统繁忙", "发布失败", "保存失败"]) {
+    assert.strictEqual(classifyDyPublishConfirmationSnapshot({ messages: [], bodyText: `标题：${text}处理方法` }),
+      "pending", "正文或标题中的错误词不能认定本次投稿失败");
+  }
+  assert.strictEqual(classifyDyPublishConfirmationSnapshot({ messages: ["网络异常"], bodyText: "" }), "pending");
   assert.strictEqual(
     classifyDyPublishConfirmationSnapshot({
       messages: ["作品发布成功", "发布失败，请稍后重试"],
@@ -193,7 +198,8 @@ async function main() {
     ),
     (error) =>
       error.name === "DyPublishConfirmationError" &&
-      error.code === "publish_rejected",
+      error.code === "publish_confirmation_failed" &&
+      error.confirmationUnknown === true && error.nonRetryable === true,
   );
 
   await assert.rejects(
@@ -228,7 +234,7 @@ async function main() {
     (error) =>
       error.code === "publish_verification_timeout" &&
       error.verificationRequired === true &&
-      error.confirmationUnknown === false &&
+      error.confirmationUnknown === true &&
       error.nonRetryable === true,
   );
 

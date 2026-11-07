@@ -1046,11 +1046,10 @@ export default async function (page, data, window, event, _finish, task = {}) {
   const reportFailure = async (stage, e) => {
     // 外层取消已负责回传终态和截图，不再重复诊断已关闭的页面。
     if (task.signal?.aborted) return;
-    const confirmationUnknown = e?.confirmationUnknown === true ||
-      (publishSubmitted && !e?.verificationRequired && e?.code !== "publish_rejected");
+    const confirmationUnknown = e?.confirmationUnknown === true || publishSubmitted;
     const detail =
       e?.verificationRequired === true
-        ? `抖音账号 ${data.phone || data.partition || ""} 需要接收短信验证码，请完成验证后重新发布`
+        ? `抖音账号 ${data.phone || data.partition || ""} 验证未完成，请先核验平台作品，确认未发布后再重试`
         : confirmationUnknown
           ? "抖音已点击发布，但在确认窗口内未收到最终结果，请到抖音作品管理核验，勿重复发布"
           : (e && e.message) || String(e);
