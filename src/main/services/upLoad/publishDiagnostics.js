@@ -82,6 +82,7 @@ export async function capturePublishFailureDiagnostics({
       stage,
       attempt: data?.mmCurrentAttempt || null,
       error: error?.message || String(error || ""),
+      ...(error?.obstruction ? { obstruction: error.obstruction } : {}),
       page: pageSnapshot || null,
       ...(submissionTrace ? { submissionTrace } : {}),
       screenshotPath: result.screenshotPath,

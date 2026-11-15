@@ -135,7 +135,7 @@ function createPublishExecutionGate({ enqueueTask, store }) {
       return storeErrorResult();
     }
   }
-  function resolveUnknown(data, outcome, saveRecord = () => {}) {
+  function resolveUnknown(data, outcome, saveRecord = () => {}, publishedAt) {
     if (!["published", "not_published"].includes(outcome)) throw new Error("无效的核验结果");
     const keys = executionKeys(data);
     if (!keys.length) throw new Error("缺少发布条目标识");
@@ -147,7 +147,8 @@ function createPublishExecutionGate({ enqueueTask, store }) {
     if (findIn(active, allKeys)) throw new Error("该条目仍在排队或执行中，请等待结束后核验");
     const verifiedAt = Date.now();
     const result = outcome === "published"
-      ? { status: true, publishConfirmed: true, confirmationUnknown: false, publishedAt: verifiedAt, message: "人工核验：已发布" }
+      ? { status: true, publishConfirmed: true, confirmationUnknown: false,
+        publishedAt: Number.isFinite(publishedAt) && publishedAt > 0 ? publishedAt : verifiedAt, message: "人工核验：已发布" }
       : { status: false, confirmationUnknown: false, message: "人工核验：未发布，允许从原任务重试" };
     const saved = outcome === "published"
       ? { identity: previous.identity, keys: allKeys, state: "success", result }
@@ -264,7 +265,10 @@ function createPublishExecutionGate({ enqueueTask, store }) {
     }
     return entry.control;
   }
-  return { enqueue, getResult, resolveUnknown };
+  function isActive(data) {
+    return Boolean(findIn(active, executionKeys(data)));
+  }
+  return { enqueue, getResult, resolveUnknown, isActive };
 }
 
 module.exports = { createPublishExecutionGate, createPublishExecutionStore };

@@ -7,6 +7,7 @@ import { changeData } from '../server/utils';
 import {
   runPuppeteerTask,
   getPublishExecutionResult,
+  verifyMatrixPublishRecord,
   createIpcTransport,
 } from './puppeteerFile';
 import ptConfig from '../config/ptConfig';
@@ -2298,6 +2299,22 @@ export async function handleGetPublishTaskStatus(taskData, wsClient) {
   }
 }
 
+export async function handleVerifyPublishResult(taskData) {
+  const { matrixTaskId, itemId, outcome, publishedAt } = taskData.data || {};
+  if (!cleanText(matrixTaskId) || !cleanText(itemId) || !['published', 'not_published'].includes(outcome)) {
+    throw new Error('缺少有效的发布核验信息');
+  }
+  const matches = getAllPushDataRecords().filter((record) =>
+    cleanText(record.taskId) === cleanText(matrixTaskId) && cleanText(record.matrixItemId) === cleanText(itemId));
+  if (matches.length !== 1) throw new Error('客户端未找到唯一的发布记录，请在客户端核对原任务');
+  const timestamp = Number(publishedAt);
+  if (outcome === 'published' && (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > Date.now())) {
+    throw new Error('请提供有效的实际发布时间');
+  }
+  verifyMatrixPublishRecord(matches[0], outcome, timestamp);
+  return { success: true, message: '客户端发布结果已核验' };
+}
+
 export async function handleCancelPublishSchedule(taskData, wsClient) {
   const { taskId, data = {} } = taskData;
   const matrixTaskId = cleanText(data.matrixTaskId);
@@ -2370,6 +2387,7 @@ export async function handleGetClientStatus(taskData, wsClient) {
  * 注册所有任务处理器
  */
 export function registerWebSocketHandlers(wsClient) {
+  wsClient.registerTaskHandler('verify_publish_result', (taskData) => handleVerifyPublishResult(taskData));
   subscribeScheduledPublishEvents((record) => {
     const matrixTaskId = cleanText(record?.matrixTaskId);
     const itemId = cleanText(record?.matrixItemId);

@@ -27,6 +27,7 @@ const DY_PREFLIGHT_TIMEOUT_MS = 60 * 1000;
 const DY_UPLOAD_INPUT_TIMEOUT_MS = 60 * 1000;
 const DY_LOCATION_ATTEMPTS = 3;
 const DY_LOCATION_PICK_TIMEOUT_MS = 15 * 1000;
+const DY_DIALOG_CLOSE_TIMEOUT_MS = 8 * 1000;
 
 function revealDyVerificationWindow(window) {
   try {
@@ -127,7 +128,68 @@ async function selectDyCreativeStatement(page, data) {
     throw new Error("未找到抖音自主声明确认按钮");
   }
   console.log("[dy] 已点击声明确认按钮");
-  await page.waitForTimeout(400);
+  await pollPageUntil(
+    page,
+    () => {
+      const visible = (element) => {
+        const style = window.getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== "none" && style.visibility !== "hidden" &&
+          style.pointerEvents !== "none" && rect.width > 0 && rect.height > 0;
+      };
+      return ![...document.querySelectorAll(".semi-modal-body")].some((modal) =>
+        visible(modal) && String(modal.innerText || "").includes("请选择声明类型"),
+      );
+    },
+    DY_DIALOG_CLOSE_TIMEOUT_MS,
+    200,
+    "抖音自主声明弹窗点击确认后仍未关闭",
+  );
+  console.log("[dy] 自主声明弹窗已关闭");
+}
+
+async function dismissDyVideoPreviewNotice(page) {
+  const result = await page.evaluate(() => {
+    const norm = (value) => String(value || "").replace(/\s+/g, "").trim();
+    const visible = (element) => {
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" &&
+        style.pointerEvents !== "none" && rect.width > 0 && rect.height > 0;
+    };
+    for (const modal of document.querySelectorAll(".semi-modal-body")) {
+      if (!visible(modal) || !norm(modal.innerText).includes("视频预览功能")) continue;
+      const button = [...modal.querySelectorAll("button, [role='button'], .semi-button")]
+        .find((element) => norm(element.innerText || element.textContent) === "我知道了");
+      if (!button) return "button-not-found";
+      button.click();
+      return "clicked";
+    }
+    return "not-found";
+  });
+
+  if (result === "button-not-found") {
+    throw new Error("抖音视频预览提示弹窗缺少“我知道了”按钮");
+  }
+  if (result !== "clicked") return;
+
+  await pollPageUntil(
+    page,
+    () => {
+      const norm = (value) => String(value || "").replace(/\s+/g, "").trim();
+      return ![...document.querySelectorAll(".semi-modal-body")].some((modal) => {
+        const style = window.getComputedStyle(modal);
+        const rect = modal.getBoundingClientRect();
+        return style.display !== "none" && style.visibility !== "hidden" &&
+          style.pointerEvents !== "none" && rect.width > 0 && rect.height > 0 &&
+          norm(modal.innerText).includes("视频预览功能");
+      });
+    },
+    DY_DIALOG_CLOSE_TIMEOUT_MS,
+    200,
+    "抖音视频预览提示弹窗点击后仍未关闭",
+  );
+  console.log("[dy] 已关闭视频预览提示弹窗");
 }
 
 async function selectDyCreativeStatementWithRetry(page, data, maxMs = 60000) {
@@ -1252,6 +1314,7 @@ export default async function (page, data, window, event, _finish, task = {}) {
 
     console.log("[dy] 配置完成，准备点击发布");
     stage("定位发布按钮");
+    await dismissDyVideoPreviewNotice(page);
     await clickDyPublish(page, isDraftMode, () => {
       submitTrace = observeDySubmitRequests(page);
       task.setSubmissionTraceProvider?.(() => submitTrace.snapshot());

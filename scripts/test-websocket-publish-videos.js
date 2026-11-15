@@ -43,6 +43,7 @@ let publishStore = null;
 let testDocumentsRoot = path.join(os.tmpdir(), "matrixmedia-test-documents");
 let onScheduledPublishEvent;
 const notifications = [];
+const verificationCalls = [];
 
 const originalLoad = Module._load;
 Module._load = function patchedLoad(request, parent, isMain) {
@@ -121,6 +122,9 @@ Module._load = function patchedLoad(request, parent, isMain) {
     });
     mock.runPuppeteerTask = gate.enqueue;
     mock.getPublishExecutionResult = gate.getResult;
+    mock.verifyMatrixPublishRecord = (record, outcome, publishedAt) => {
+      verificationCalls.push({ record, outcome, publishedAt });
+    };
     return mock;
   }
 
@@ -221,7 +225,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
 };
 
 async function main() {
-  const { handlePublishVideo, handlePublishVideos, handleGetPublishTaskStatus, registerWebSocketHandlers } = require("../src/main/services/websocketHandlers");
+  const { handlePublishVideo, handlePublishVideos, handleGetPublishTaskStatus, handleVerifyPublishResult, registerWebSocketHandlers } = require("../src/main/services/websocketHandlers");
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrixmedia-publish-"));
   const firstVideoPath = path.join(tempDir, "video-a.mp4");
@@ -1046,6 +1050,9 @@ async function main() {
     } }, wsClient), /模拟确认未知/);
     const failedSnapshot = await handleGetPublishTaskStatus({ taskId: "unknown-result-snapshot", data: { matrixTaskId: "unknown-result-task" } }, wsClient);
     assert.strictEqual(failedSnapshot.results[0].confirmationUnknown, true, "即时发布失败的快照必须保留待核验标记");
+    await handleVerifyPublishResult({ data: { matrixTaskId: "unknown-result-task", itemId: "unknown-result-item", outcome: "not_published" } });
+    assert.strictEqual(verificationCalls.at(-1).record.matrixItemId, "unknown-result-item");
+    await assert.rejects(handleVerifyPublishResult({ data: { matrixTaskId: "other-task", itemId: "unknown-result-item", outcome: "not_published" } }), /未找到唯一/);
     pageFailuresByPhone.delete(unknownPhone);
 
     const batchUnknownPhone = "unknown-batch-account";

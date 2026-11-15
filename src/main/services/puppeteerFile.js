@@ -30,7 +30,7 @@ import { isPlatformLoginUrl } from "../../shared/platformPageState.js";
 import { guardExternalNavigation } from "./navigationGuard.js";
 import { hidePublishWindowMenu } from "./publishWindowPresentation.js";
 import { createPublishExecutionGate, createPublishExecutionStore } from "./publishExecution.js";
-import { verifyPublishRecord } from "./publishVerification.js";
+import { verifyMatrixRecord, verifyPublishRecord } from "./publishVerification.js";
 import { changeData } from "../server/utils";
 
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
@@ -410,6 +410,10 @@ export function runPuppeteerTask(data, transport, onFinish, onQueueStatus) {
 
 export function getPublishExecutionResult(data) {
   return publishExecutionGate.getResult(data);
+}
+
+export function verifyMatrixPublishRecord(record, outcome, publishedAt) {
+  return verifyMatrixRecord(record, outcome, publishedAt, publishExecutionGate, changeData);
 }
 
 export function runPuppeteerPreflight(data) {

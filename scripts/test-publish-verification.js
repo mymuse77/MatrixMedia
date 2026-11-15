@@ -12,7 +12,7 @@ async function main() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrix-publish-verification-"));
   try {
     const compiled = await build({
-      stdin: { contents: 'export {verifyPublishRecord} from "./src/main/services/publishVerification.js"; export {changeData} from "./src/main/server/utils.js";', resolveDir: root },
+      stdin: { contents: 'export {verifyPublishRecord, verifyMatrixRecord} from "./src/main/services/publishVerification.js"; export {changeData} from "./src/main/server/utils.js";', resolveDir: root },
       bundle: true, platform: "node", format: "cjs", write: false,
       plugins: [{ name: "test-electron", setup(builder) {
         builder.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "stub" }));
@@ -21,7 +21,7 @@ async function main() {
     });
     const loaded = { exports: {} };
     new Function("require", "module", "exports", compiled.outputFiles[0].text)(require, loaded, loaded.exports);
-    const { verifyPublishRecord, changeData } = loaded.exports;
+    const { verifyPublishRecord, verifyMatrixRecord, changeData } = loaded.exports;
     const queued = [];
     const storePath = path.join(tempDir, "executions.json");
     const makeGate = () => createPublishExecutionGate({
@@ -55,11 +55,19 @@ async function main() {
     assert.strictEqual(readRecord(success).confirmationUnknown, false);
     assert.strictEqual(readRecord(success).publishStatus, "success");
     assert.strictEqual(readRecord(success).publishSuccessCount, 1);
+    assert.strictEqual(readRecord(success).manualVerificationOutcome, "published");
+    assert.strictEqual(readRecord(success).manualVerificationLastPublishAt, readRecord(success).lastPublishAt);
     assert.strictEqual(gate.getResult({ idempotencyKey: success.idempotencyKey }).status, true);
     enqueue(success, makeGate());
     assert.strictEqual(queued.length, beforeSuccess, "人工确认成功后跨重启复用结果，不得重发");
     assert.throws(() => verify(success, "not_published"), /已变化/);
     assert.strictEqual(gate.getResult(unrelated).confirmationUnknown, true, "不得解除其他条目的保护");
+
+    const dated = unknown("confirmed-with-time");
+    const actualTime = Date.now() - 60_000;
+    verifyMatrixRecord(dated, "published", actualTime, gate, changeData);
+    assert.strictEqual(readRecord(dated).lastPublishAt, actualTime);
+    assert.strictEqual(gate.getResult(dated).publishedAt, actualTime);
 
     const retry = unknown("confirmed-not-published");
     const beforeRetry = queued.length;
@@ -67,10 +75,13 @@ async function main() {
     assert.strictEqual(queued.length, beforeRetry, "解除保护不得立即启动发布");
     assert.strictEqual(readRecord(retry).confirmationUnknown, false);
     assert.strictEqual(readRecord(retry).publishStatus, "failed");
+    assert.strictEqual(readRecord(retry).manualVerificationOutcome, "not_published");
     assert.strictEqual(gate.getResult({ matrixItemId: retry.matrixItemId }), null);
     assert.strictEqual(gate.getResult({ idempotencyKey: retry.idempotencyKey }), null, "清除所有别名的内存缓存");
     assert.strictEqual(makeGate().getResult(retry), null, "清除持久化占用");
+    assert.doesNotThrow(() => verifyMatrixRecord(readRecord(retry), "not_published", undefined, gate, changeData), "核验回执丢失后可安全重试");
     enqueue(retry);
+    assert.throws(() => verifyMatrixRecord(readRecord(retry), "not_published", undefined, gate, changeData), /排队或执行中/);
     assert.strictEqual(queued.length, beforeRetry + 1, "原条目可以再次执行");
     finish({ status: true, publishConfirmed: true });
     enqueue(retry);
@@ -79,6 +90,7 @@ async function main() {
     const active = record("still-active");
     changeData({ type: "add", fileName: "pushData", item: active });
     enqueue(active);
+    assert.strictEqual(gate.isActive(active), true);
     assert.throws(() => verify(active, "not_published"), /排队或执行中/);
     assert.strictEqual(readRecord(active).confirmationUnknown, true);
     finish({ status: false, confirmationUnknown: true });
