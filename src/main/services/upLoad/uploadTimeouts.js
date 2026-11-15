@@ -27,6 +27,16 @@ export const PUBLISH_ATTEMPT_TIMEOUT_MS = 3 * 60 * 1000;
 /** 单个账号最多执行两次：首次执行加一次自动重试。 */
 export const PUBLISH_ATTEMPT_LIMIT = 2;
 
+export function resolvePublishAttemptLimit(value, fallback = PUBLISH_ATTEMPT_LIMIT) {
+  const numericFallback = Number(fallback);
+  const defaultLimit = Number.isInteger(numericFallback) && numericFallback > 0
+    ? Math.min(numericFallback, PUBLISH_ATTEMPT_LIMIT)
+    : PUBLISH_ATTEMPT_LIMIT;
+  const requested = Number(value);
+  if (!Number.isInteger(requested) || requested < 1) return defaultLimit;
+  return Math.min(requested, defaultLimit);
+}
+
 /** 远程视频单次下载的最大等待时间。 */
 export const PUBLISH_DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
 

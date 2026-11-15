@@ -25,6 +25,7 @@ async function main() {
     PUBLISH_DOWNLOAD_TIMEOUT_MS,
     PUBLISH_TASK_TIMEOUT_MS,
     PUBLISH_TASK_TIMEOUT_MAX_MS,
+    resolvePublishAttemptLimit,
     resolvePublishTimeoutMs,
     pollPageUntil,
     bindPublishPageSignal,
@@ -34,6 +35,10 @@ async function main() {
   assert.strictEqual(PUBLISH_TASK_TIMEOUT_MS, 6 * 60 * 1000);
   assert.strictEqual(PUBLISH_ATTEMPT_TIMEOUT_MS, 3 * 60 * 1000);
   assert.strictEqual(PUBLISH_ATTEMPT_LIMIT, 2);
+  assert.strictEqual(resolvePublishAttemptLimit(undefined), 2);
+  assert.strictEqual(resolvePublishAttemptLimit(1), 1);
+  assert.strictEqual(resolvePublishAttemptLimit(3), 2, "尝试次数不能超过全局上限");
+  assert.strictEqual(resolvePublishAttemptLimit(1.5), 2, "非整数上限应使用默认值");
   assert.strictEqual(PUBLISH_DOWNLOAD_TIMEOUT_MS, 2 * 60 * 1000);
   assert.strictEqual(resolvePublishTimeoutMs(undefined), PUBLISH_TASK_TIMEOUT_MS);
   assert.strictEqual(resolvePublishTimeoutMs(25), 25);

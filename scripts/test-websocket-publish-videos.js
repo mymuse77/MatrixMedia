@@ -916,6 +916,8 @@ async function main() {
     }, wsClient);
     assert.strictEqual(retryResult.successCount, 1);
     assert.strictEqual(retryResult.results[0].attemptCount, 2);
+    assert.deepStrictEqual(capturedPublishPayloads.slice(retryPayloadStart).map((item) => item.mmPublishAttemptLimit),
+      [1, 1], "批量重试由外层统一计数，每次浏览器调用仅执行一次");
     assert.deepStrictEqual(capturedPublishPayloads.slice(retryPayloadStart).map((item) => item.publishTimeoutMs),
       [180000, 180000], "下载和排队超过六分钟后，重试也应获得完整执行额度");
     assert.deepStrictEqual(resolvePublishCalls.slice(retryDownloadsStart).map((item) => item.options.downloadTimeoutMs),
@@ -1056,7 +1058,8 @@ async function main() {
     pageFailuresByPhone.delete(unknownPhone);
 
     const batchUnknownPhone = "unknown-batch-account";
-    pageFailuresByPhone.set(batchUnknownPhone, { status: false, nonRetryable: true, confirmationUnknown: true, message: "模拟批量确认未知" });
+    const unknownBatchPublishCountBefore = capturedPublishPayloads.length;
+    pageFailuresByPhone.set(batchUnknownPhone, { status: false, nonRetryable: false, confirmationUnknown: true, message: "模拟批量确认未知" });
     const unknownBatch = await handlePublishVideos({ taskId: "unknown-batch-task", data: {
       platforms: [platform], accounts: [{ id: "unknown-batch-account", phone: batchUnknownPhone, platform }],
       videos: [{ id: "unknown-video", filePath: firstVideoPath }],
@@ -1065,6 +1068,9 @@ async function main() {
         videoId: "unknown-video", videoPath: firstVideoPath, captionText: "Unknown batch" }],
     } }, wsClient);
     assert.strictEqual(unknownBatch.results[0].confirmationUnknown, true);
+    assert.strictEqual(unknownBatch.results[0].nonRetryable, true, "待核验状态在重试边界上应被视为不可重发");
+    assert.strictEqual(unknownBatch.results[0].attemptCount, 1, "结果待核验时不能因 nonRetryable 标志缺失而重发");
+    assert.strictEqual(capturedPublishPayloads.length, unknownBatchPublishCountBefore + 1, "待核验只提交一次");
     const unknownBatchSnapshot = await handleGetPublishTaskStatus({ taskId: "unknown-batch-snapshot", data: { matrixTaskId: "unknown-batch-task" } }, wsClient);
     assert.strictEqual(unknownBatchSnapshot.results[0].confirmationUnknown, true, "批量发布失败的快照必须保留待核验标记");
     pageFailuresByPhone.delete(batchUnknownPhone);

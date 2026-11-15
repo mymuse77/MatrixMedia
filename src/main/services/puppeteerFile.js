@@ -13,6 +13,7 @@ import {
   UPLOAD_WINDOW_AUTO_CLOSE_MS,
   WAIT_UPLOAD_PROCESSING_MS,
   bindPublishPageSignal,
+  resolvePublishAttemptLimit,
   resolvePublishTimeoutMs,
 } from "./upLoad/uploadTimeouts.js";
 import { createPublishWatchdog } from "./upLoad/publishWatchdog.js";
@@ -461,7 +462,10 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
   const isXhsTask = isXhsPlatform(data.pt);
   const maxRetries = data.mmPreflightOnly
     ? 2
-    : getPublishAttemptLimit(data, PUBLISH_ATTEMPT_LIMIT);
+    : getPublishAttemptLimit(
+        data,
+        resolvePublishAttemptLimit(data.mmPublishAttemptLimit, PUBLISH_ATTEMPT_LIMIT),
+      );
   const publishTimeoutMs = resolvePublishTimeoutMs(
     data.publishTimeoutMs,
     PUBLISH_TASK_TIMEOUT_MS,
@@ -1339,12 +1343,14 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
           const failurePayload = err && err._mmUploadFailurePayload;
           if (
             failurePayload?.nonRetryable ||
+            failurePayload?.confirmationUnknown === true ||
             currentAttempt >= maxRetries
           ) {
             safeReply("puppeteerFile-done", {
               ...data,
               ...failurePayload,
               status: false,
+              ...(failurePayload?.confirmationUnknown === true ? { nonRetryable: true } : {}),
               message: (failurePayload && failurePayload.message) || "发布执行失败",
             });
             if (!isXhsTask && win && !win.isDestroyed())

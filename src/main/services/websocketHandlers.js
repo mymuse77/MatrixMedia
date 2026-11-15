@@ -1620,7 +1620,7 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
         settled = true;
         if (error && payload) {
           error.publishPayload = payload;
-          error.nonRetryable = payload.nonRetryable === true;
+          error.nonRetryable = payload.nonRetryable === true || payload.confirmationUnknown === true;
           error.verificationRequired = payload.verificationRequired === true;
           error.confirmationUnknown = payload.confirmationUnknown === true;
         }
@@ -1695,7 +1695,10 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
         void rejectOnce(error, { nonRetryable: true });
         return;
       }
-      runPuppeteerTask(publishData, transport, () => {
+      const runtimePublishData = data.mmPublishAttemptLimit == null
+        ? publishData
+        : { ...publishData, mmPublishAttemptLimit: data.mmPublishAttemptLimit };
+      runPuppeteerTask(runtimePublishData, transport, () => {
         console.log('[WebSocket] 发布任务完成');
       }, (queueStatus) => {
         wsClient.sendAck(taskId, {
@@ -2050,6 +2053,8 @@ export async function handlePublishVideos(taskData, wsClient) {
               tags: publishText.tags,
               publishTimeoutMs: attemptTimeoutMs,
               attemptCount: attempt,
+              // 批量重试由外层统一计数，每次浏览器调用只允许一次，避免两层次数叠加。
+              mmPublishAttemptLimit: 1,
               localPublishRecord: publishData,
               scheduleMode: cleanText(data.scheduleMode),
               scheduledPublishAt:
@@ -2066,6 +2071,8 @@ export async function handlePublishVideos(taskData, wsClient) {
         } catch (error) {
           lastError = error;
           if (
+            error?.confirmationUnknown === true ||
+            error?.publishPayload?.confirmationUnknown === true ||
             error?.nonRetryable === true ||
             error?.publishPayload?.nonRetryable === true
           ) {
