@@ -1,4 +1,53 @@
 // 浏览器回调必须自包含。选择器来自实际发布页：城市页签不在地点 listbox 内。
+export function getDyLocationSearch(data = {}) {
+  const fullAddress = String(data?.data?.fullAddress || data?.fullAddress || "").trim();
+  return {
+    keyword: fullAddress || String(data?.data?.address || data?.data?.location || data?.address || data?.location || "").trim(),
+    useDomesticTab: Boolean(fullAddress),
+  };
+}
+
+export function findDyDomesticTab(keyword) {
+  const input = document.querySelector("[data-mm-dy-location='1']");
+  if (!input) return { ok: false, reason: "search-input-missing" };
+  const value = String(input.value == null ? input.textContent || "" : input.value).trim();
+  if (value !== String(keyword).trim()) return { ok: false, reason: "search-value-not-ready" };
+  const control = input.closest(".semi-select");
+  if (!control || !control.parentElement) return { ok: false, reason: "location-control-missing" };
+  const visible = (node) => {
+    const style = window.getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+  };
+  const tabGroups = [...control.parentElement.querySelectorAll("[role='tablist'], [class*='tab-']")].filter(visible);
+  const tab = tabGroups.flatMap((group) => [...group.querySelectorAll("*")])
+    .find((node) => visible(node) && String(node.textContent || "").trim() === "国内");
+  if (!tab) return { ok: false, reason: "domestic-tab-missing" };
+  const rect = tab.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  const hit = document.elementFromPoint(x, y);
+  if (!hit || !tab.contains(hit)) return { ok: false, reason: "domestic-tab-covered" };
+  return { ok: true, x, y };
+}
+
+export async function selectDyDomesticTab(page, keyword, { timeoutMs = 15_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let reason = "domestic-tab-missing";
+  while (Date.now() < deadline) {
+    const tab = await page.evaluate(findDyDomesticTab, keyword);
+    if (tab.ok) {
+      await page.mouse.click(tab.x, tab.y);
+      // 等待切换后的地点请求和列表渲染，再读取首条结果。
+      await page.waitForTimeout(700);
+      return;
+    }
+    reason = tab.reason;
+    await page.waitForTimeout(300);
+  }
+  throw new Error(`未找到抖音地点的国内选项：${reason}`);
+}
+
 export function findFirstDyLocationOption(keyword) {
   const input = document.querySelector("[data-mm-dy-location='1']");
   if (!input) return { ok: false, reason: "search-input-missing" };

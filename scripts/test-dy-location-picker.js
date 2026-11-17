@@ -5,7 +5,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { clearDyLocation, inspectDyLocationPick, pickFirstDyLocation } = require("../src/main/services/upLoad/dyLocationPicker.js");
+const { clearDyLocation, getDyLocationSearch, inspectDyLocationPick, pickFirstDyLocation, selectDyDomesticTab } = require("../src/main/services/upLoad/dyLocationPicker.js");
 
 // 浏览器回调使用可控的 DOM 和时钟执行，覆盖选项顺序及点击后的真实状态转换。
 class Element {
@@ -69,7 +69,8 @@ function fixture(names = ["东风康明斯", "东风康明斯发动机有限公�
   const popup = new Element("div", { class: "select-dropdown-v2-_MsMmv" }, "", 132, 300);
   const tabs = new Element("div", { class: "tab-_dqQ4l" }, "", 132, 26);
   const city = new Element("div", { class: "item-container-EH81ZP" }, "武汉", 132, 26);
-  tabs.append(city);
+  const domestic = new Element("div", { class: "item-container-EH81ZP" }, "国内", 132, 26);
+  tabs.append(city, domestic);
   const list = new Element("div", { role: "listbox", id: "poi-results", class: "semi-select-option-list" }, "", 160, 260);
   const addOption = (name, i) => {
     const row = new Element("div", { class: "semi-select-option option-v2-_HHRPT", role: "option" }, "", 160 + i * 60, 54);
@@ -92,7 +93,7 @@ function fixture(names = ["东风康明斯", "东风康明斯发动机有限公�
     }) || null,
   };
   input.blur = () => { document.activeElement = null; };
-  const state = { keyword, body, input, popup, rows, document, control, label, list, city, addOption, clicks: [], searches: 0, resets: 0 };
+  const state = { keyword, body, input, popup, rows, document, control, label, list, city, domestic, tabs, addOption, clicks: [], searches: 0, resets: 0 };
   state.accept = ({ keepInput = false, selected = state.clicks[0] } = {}) => {
     popup.hidden = true;
     control.setAttribute("class", "semi-select");
@@ -151,7 +152,13 @@ async function withPage(state, onClick, action) {
         }
       },
     },
-    mouse: { click: async (x, y) => { const hit = state.document.elementFromPoint(x, y); state.clicks.push(hit?.closest("[role='option']")?.querySelector("[class*='name-']")?.textContent || hit?.textContent); onClick(); } },
+    mouse: { click: async (x, y) => {
+      const hit = state.document.elementFromPoint(x, y);
+      const option = hit?.closest("[role='option']");
+      state.clicks.push(option?.querySelector("[class*='name-']")?.textContent || hit?.textContent);
+      if (option) onClick();
+      else if (hit === state.domestic) state.onDomesticClick?.();
+    } },
   };
   try { await action(page); }
   finally { global.document = original.document; global.window = original.window; Date.now = original.now; }
@@ -174,6 +181,35 @@ function loadRetry(page, state, selectOverride) {
 
 async function main() {
   const tests = [
+    ["优先用 Web 的完整地址搜索，短名称保持原值", async () => {
+      assert.deepStrictEqual(getDyLocationSearch({ data: {
+        address: "古隆中",
+        fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
+      } }), { keyword: "湖北省襄阳市襄城区 303省道隆中路461-1号", useDomesticTab: true });
+      assert.deepStrictEqual(getDyLocationSearch({ data: { address: "古隆中" } }), { keyword: "古隆中", useDomesticTab: false });
+    }],
+    ["完整地址先切换国内，再选择国内结果第一条", async () => {
+      const state = fixture(["本地旧结果"]);
+      state.onDomesticClick = () => {
+        state.list.children = [];
+        state.addOption("国内第一条", 0);
+        state.addOption("国内第二条", 1);
+      };
+      await withPage(state, () => { state.accept({ selected: "国内第一条" }); }, async (page) => {
+        await selectDyDomesticTab(page, state.keyword, { timeoutMs: 500 });
+        const result = await pickFirstDyLocation(page, state.keyword);
+        assert.strictEqual(result.label, "国内第一条");
+        assert.deepStrictEqual(state.clicks, ["国内", "国内第一条"]);
+      });
+    }],
+    ["找不到国内选项时不选择本地结果", async () => {
+      const state = fixture();
+      state.tabs.children = [state.city];
+      await withPage(state, () => { throw new Error("不能点击地点"); }, async (page) => {
+        await assert.rejects(selectDyDomesticTab(page, state.keyword, { timeoutMs: 500 }), /domestic-tab-missing/);
+        assert.deepStrictEqual(state.clicks, []);
+      });
+    }],
     ["第一条无需包含完整关键词，第二条完全匹配也不能抢先", async () => {
       const state = fixture(["襄阳康明斯", "东风康明斯发动机有限公司"]);
       await withPage(state, () => { state.accept(); }, async (page) => {
@@ -315,7 +351,7 @@ async function main() {
         const source = fs.readFileSync(path.join(__dirname, "../src/main/services/upLoad/dy.js"), "utf8").replace(/\r\n/g, "\n");
         const start = source.indexOf("async function selectDyLocation(");
         const end = source.indexOf("\nasync function setDyPlatformSchedule", start);
-        const select = vm.runInNewContext(`(${source.slice(start, end).trim()})`, { DY_LOCATION_PICK_TIMEOUT_MS: 500, console });
+        const select = vm.runInNewContext(`(${source.slice(start, end).trim()})`, { DY_LOCATION_PICK_TIMEOUT_MS: 500, getDyLocationSearch, console });
         const result = await loadRetry(page, state, select)(page, {});
         assert.strictEqual(result.selected, false);
         assert.strictEqual(result.skipped, true);

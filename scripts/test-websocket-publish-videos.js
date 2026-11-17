@@ -704,6 +704,9 @@ async function main() {
           videoPath: "http://127.0.0.1:3000/api/matrix/publish/download/job-1/0",
           scheduledPublishAt: Date.now() + 60 * 60 * 1_000,
           captionText: "Scheduled caption",
+          location: "古隆中",
+          region: "湖北省襄阳市襄城区",
+          fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
         }],
         captions: [],
       },
@@ -716,6 +719,9 @@ async function main() {
   assert.strictEqual(resolvePublishCalls.at(-1).file, "https://matrix.example.com/api/matrix/publish/download/job-1/0");
   assert.notStrictEqual(scheduledPublishRecords.at(-1).filePath, "http://127.0.0.1:3000/api/matrix/publish/download/job-1/0");
   assert.strictEqual(scheduledPublishRecords.at(-1).matrixItemId, "scheduled-item");
+  assert.strictEqual(scheduledPublishRecords.at(-1).data.location, "古隆中");
+  assert.strictEqual(scheduledPublishRecords.at(-1).data.region, "湖北省襄阳市襄城区");
+  assert.strictEqual(scheduledPublishRecords.at(-1).data.fullAddress, "湖北省襄阳市襄城区 303省道隆中路461-1号");
 
   const priorityScheduledCountBefore = scheduledPublishRecords.length;
   const nearScheduledAt = Date.now() + (2 * 60 * 60 + 60) * 1_000;
@@ -865,6 +871,9 @@ async function main() {
             videoPath: firstVideoPath,
             scheduledPublishAt: Date.now() - 1_000,
             captionText: "Immediate item",
+            location: "古隆中",
+            region: "湖北省襄阳市襄城区",
+            fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
           },
           {
             itemId: "mixed-scheduled-item",
@@ -888,6 +897,9 @@ async function main() {
   assert.strictEqual(mixedResult.successCount, 1);
   assert.strictEqual(mixedResult.failCount, 0);
   assert.strictEqual(capturedPublishPayloads.length, mixedPublishCountBefore + 1);
+  assert.strictEqual(capturedPublishPayloads.at(-1).data.location, "古隆中");
+  assert.strictEqual(capturedPublishPayloads.at(-1).data.region, "湖北省襄阳市襄城区");
+  assert.strictEqual(capturedPublishPayloads.at(-1).data.fullAddress, "湖北省襄阳市襄城区 303省道隆中路461-1号");
   assert.strictEqual(scheduledPublishRecords.length, mixedScheduledCountBefore + 1);
   assert.strictEqual(scheduledPublishRecords.at(-1).matrixTaskId, "matrix-task-mixed-immediate-test");
   assert.strictEqual(scheduledPublishRecords.at(-1).matrixItemId, "mixed-scheduled-item");

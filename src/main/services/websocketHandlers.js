@@ -1046,6 +1046,8 @@ function createLocalPublishData({
   tags,
   coverPath,
   location,
+  region,
+  fullAddress,
   show,
   idempotencyKey,
   executionToken,
@@ -1073,6 +1075,8 @@ function createLocalPublishData({
       // dy.js 读 data.address；保留 location 别名便于排查
       address: location || '',
       location: location || '',
+      region: region || '',
+      fullAddress: fullAddress || '',
     },
     textOtherName: localRecordName,
     selectedFile: path.basename(videoPath),
@@ -1375,6 +1379,8 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
     tags,
     coverPath,
     location,
+    region,
+    fullAddress,
     progressRange,
     localPublishRecord,
     idempotencyKey,
@@ -1517,6 +1523,8 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
         tags,
         coverPath,
         location,
+        region,
+        fullAddress,
         show: data.show,
         idempotencyKey,
         executionToken,
@@ -1532,6 +1540,14 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
         location: resolvedLocation,
       };
     }
+    if (typeof region === 'string' || typeof fullAddress === 'string') {
+      publishData.data = {
+        ...(isPlainObject(publishData.data) ? publishData.data : {}),
+        ...(typeof region === 'string' ? { region: cleanText(region) } : {}),
+        ...(typeof fullAddress === 'string' ? { fullAddress: cleanText(fullAddress) } : {}),
+      };
+    }
+    if (data.requireLocationSelection === true) publishData.requireLocationSelection = true;
 
     if (requestedScheduleMode === PLATFORM_SCHEDULE_MODE) {
       publishData.platformScheduleMode = PLATFORM_SCHEDULE_MODE;
@@ -1824,6 +1840,8 @@ export async function handlePublishVideos(taskData, wsClient) {
       description: publishText.description,
       tags: publishText.tags,
       location: cleanText(plannedItem?.location),
+      region: cleanText(plannedItem?.region),
+      fullAddress: cleanText(plannedItem?.fullAddress),
     });
 
     publishQueue.push({

@@ -27,6 +27,7 @@ function printHelp() {
   --phone <名>         账号 phone（默认: ${DEFAULT_PHONE}）
   --platform <名>      平台（默认: ${DEFAULT_PLATFORM}）
   --location <地点>    单个地点（如 武汉东站）
+  --full-address <地址> 详细地址，用于抖音国内地点搜索
   --locations <a,b>    多个地点逗号分隔；与 --all-locations 二选一
   --all-locations      依次发布默认地点: ${DEFAULT_LOCATIONS.join("、")}
   --file <path>        指定单个视频文件
@@ -51,6 +52,7 @@ function parseArgs(argv) {
     phone: DEFAULT_PHONE,
     platform: DEFAULT_PLATFORM,
     locations: [],
+    fullAddress: "",
     allLocations: false,
     file: null,
     dir: DEFAULT_VIDEO_DIR,
@@ -69,6 +71,7 @@ function parseArgs(argv) {
     else if (a === "--phone") out.phone = String(argv[++i] || "").trim();
     else if (a === "--platform") out.platform = String(argv[++i] || "").trim();
     else if (a === "--location") out.locations.push(String(argv[++i] || "").trim());
+    else if (a === "--full-address") out.fullAddress = String(argv[++i] || "").trim();
     else if (a === "--locations") {
       String(argv[++i] || "")
         .split(/[,，]/)
@@ -205,6 +208,8 @@ export async function runDyLocationWsPublishCli(argv = []) {
             description,
             tags: opts.tags,
             location,
+            fullAddress: opts.fullAddress,
+            requireLocationSelection: true,
             show: opts.show,
             closeWindowAfterPublish: opts.closeWindowAfterPublish,
           },

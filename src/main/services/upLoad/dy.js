@@ -18,7 +18,7 @@ import {
   waitForDyPublishConfirmation,
 } from "./dyPublishConfirmation.js";
 import { revealPublishVerificationWindow } from "../publishWindowPresentation.js";
-import { clearDyLocation, inspectDyLocationPick, pickFirstDyLocation } from "./dyLocationPicker.js";
+import { clearDyLocation, getDyLocationSearch, inspectDyLocationPick, pickFirstDyLocation, selectDyDomesticTab } from "./dyLocationPicker.js";
 import { replaceDyDescription } from "./dyDescription.js";
 import { clickDyPublish } from "./dyPublishSubmit.js";
 import { observeDySubmitRequests } from "./dySubmitDiagnostics.js";
@@ -222,13 +222,7 @@ async function selectDyLocation(
   data,
   { pickTimeoutMs = DY_LOCATION_PICK_TIMEOUT_MS } = {},
 ) {
-  const location = String(
-    data?.data?.address ||
-      data?.data?.location ||
-      data?.address ||
-      data?.location ||
-      "",
-  ).trim();
+  const { keyword: location, useDomesticTab } = getDyLocationSearch(data);
   if (!location) {
     console.log("[dy] 未提供 address/location，跳过地理位置");
     return { selected: false, skipped: true };
@@ -939,6 +933,12 @@ async function selectDyLocation(
   console.log("[dy] 已输入地理位置，等待候选项:", location);
   await page.waitForTimeout(700);
 
+  if (useDomesticTab) {
+    await selectDyDomesticTab(page, location, {
+      timeoutMs: Math.min(WAIT_SELECTOR_APPEAR_MS, pickTimeoutMs),
+    });
+  }
+
   return pickFirstDyLocation(page, location, {
     timeoutMs: Math.min(WAIT_SELECTOR_APPEAR_MS, pickTimeoutMs),
   });
@@ -1295,6 +1295,9 @@ export default async function (page, data, window, event, _finish, task = {}) {
     await selectDyCreativeStatementWithRetry(page, data);
     stage("设置地理位置");
     const locationSelection = await selectDyLocationWithRetry(page, data);
+    if (data.requireLocationSelection && !locationSelection.selected) {
+      throw new Error("测试要求选中地理位置，未选中地点，已停止发布");
+    }
     stage("设置平台定时");
     await setDyPlatformSchedule(page, data);
 
@@ -1308,6 +1311,7 @@ export default async function (page, data, window, event, _finish, task = {}) {
       });
       if (!locationState.accepted) {
         const cleared = await clearDyLocation(page);
+        if (data.requireLocationSelection) throw new Error("测试地点状态未确认，已停止发布");
         console.warn(`[dy] 发布前地点状态异常，${cleared ? "已清空地点" : "无法确认地点已清空"}，继续发布：${locationSelection.label}；${JSON.stringify(locationState)}`);
       }
     }

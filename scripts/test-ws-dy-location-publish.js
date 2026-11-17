@@ -242,6 +242,8 @@ async function runDryRun(opts) {
             description: `验证地理位置：${location}`,
             tags: "#位置测试 #自动化",
             location,
+            region: "湖北省武汉市洪山区",
+            fullAddress: `湖北省武汉市洪山区 ${location}详细地址`,
             show: opts.show,
           },
         },
@@ -281,6 +283,8 @@ async function runDryRun(opts) {
         location,
         `data.location 应为 ${location}`,
       );
+      assert.strictEqual(payload.data.region, "湖北省武汉市洪山区");
+      assert.strictEqual(payload.data.fullAddress, `湖北省武汉市洪山区 ${location}详细地址`);
       assert.ok(
         String(payload.data.bt1 || "").includes(location) ||
           payload.data.bt1 === `地点测试-${location}`,

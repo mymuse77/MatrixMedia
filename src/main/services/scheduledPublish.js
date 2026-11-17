@@ -161,6 +161,8 @@ export function buildTaskPayloadFromRecord(record) {
       bq: record.bq || "",
       bdText: "",
       address: record.data?.address || record.location || "",
+      region: record.data?.region || "",
+      fullAddress: record.data?.fullAddress || "",
       creativeStatement: normalizeCreativeStatement(record.creativeStatement),
     },
     textOtherName: record.textOtherName || "",

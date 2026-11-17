@@ -189,6 +189,11 @@ async function main() {
       filePath: localVideoPath,
       selectedFile: "created-local.mp4",
       bt: "本地预下载执行测试",
+      data: {
+        address: "古隆中",
+        region: "湖北省襄阳市襄城区",
+        fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
+      },
     }, formatLocalDateTime(Date.now() + 1_200));
 
     records.push(cloneRecord(localRecord));
@@ -198,6 +203,9 @@ async function main() {
     assert.strictEqual(downloadCalls.length, 0, "本地缓存任务到点不应再次下载视频");
     assert.strictEqual(publishPayloads.length, 1);
     assert.strictEqual(publishPayloads[0].filePath, localVideoPath);
+    assert.strictEqual(publishPayloads[0].data.address, "古隆中");
+    assert.strictEqual(publishPayloads[0].data.region, "湖北省襄阳市襄城区");
+    assert.strictEqual(publishPayloads[0].data.fullAddress, "湖北省襄阳市襄城区 303省道隆中路461-1号");
 
     const remoteUrl = "http://127.0.0.1:3000/api/matrix/publish/download/job-1/0";
     const remoteRecord = createScheduledRecord({
