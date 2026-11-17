@@ -186,7 +186,11 @@ async function main() {
         location: "古隆中",
         region: "湖北省襄阳市襄城区",
         fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
-      } }), { keyword: "湖北省襄阳市襄城区 古隆中", useDomesticTab: true });
+      } }), { keyword: "襄阳市 古隆中", useDomesticTab: true });
+      assert.deepStrictEqual(getDyLocationSearch({ data: {
+        location: "青秀山",
+        region: "广西壮族自治区南宁市青秀区",
+      } }), { keyword: "南宁市 青秀山", useDomesticTab: true });
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "古隆中",
         fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
