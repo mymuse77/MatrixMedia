@@ -181,14 +181,18 @@ function loadRetry(page, state, selectOverride) {
 
 async function main() {
   const tests = [
-    ["优先用 Web 的完整地址搜索，短名称保持原值", async () => {
+    ["使用省市区和地点名称搜索，不使用详细地址", async () => {
       assert.deepStrictEqual(getDyLocationSearch({ data: {
-        address: "古隆中",
+        location: "古隆中",
+        region: "湖北省襄阳市襄城区",
         fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
-      } }), { keyword: "湖北省襄阳市襄城区 303省道隆中路461-1号", useDomesticTab: true });
-      assert.deepStrictEqual(getDyLocationSearch({ data: { address: "古隆中" } }), { keyword: "古隆中", useDomesticTab: false });
+      } }), { keyword: "湖北省襄阳市襄城区 古隆中", useDomesticTab: true });
+      assert.deepStrictEqual(getDyLocationSearch({ data: {
+        location: "古隆中",
+        fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
+      } }), { keyword: "古隆中", useDomesticTab: false });
     }],
-    ["完整地址先切换国内，再选择国内结果第一条", async () => {
+    ["省市区和地点名称先切换国内，再选择国内结果第一条", async () => {
       const state = fixture(["本地旧结果"]);
       state.onDomesticClick = () => {
         state.list.children = [];

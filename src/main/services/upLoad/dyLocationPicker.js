@@ -1,9 +1,11 @@
 // 浏览器回调必须自包含。选择器来自实际发布页：城市页签不在地点 listbox 内。
 export function getDyLocationSearch(data = {}) {
-  const fullAddress = String(data?.data?.fullAddress || data?.fullAddress || "").trim();
+  const locationData = data?.data || data;
+  const region = String(locationData?.region || "").trim();
+  const location = String(locationData?.location || locationData?.address || "").trim();
   return {
-    keyword: fullAddress || String(data?.data?.address || data?.data?.location || data?.address || data?.location || "").trim(),
-    useDomesticTab: Boolean(fullAddress),
+    keyword: [region, location].filter(Boolean).join(" "),
+    useDomesticTab: Boolean(region),
   };
 }
 
