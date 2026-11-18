@@ -181,7 +181,7 @@ function loadRetry(page, state, selectOverride) {
 
 async function main() {
   const tests = [
-    ["使用省市区和地点名称搜索，不使用详细地址", async () => {
+    ["优先使用市级区域，未识别到市时回退省级区域", async () => {
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "古隆中",
         region: "湖北省襄阳市襄城区",
@@ -191,6 +191,14 @@ async function main() {
         location: "青秀山",
         region: "广西壮族自治区南宁市青秀区",
       } }), { keyword: "南宁市 青秀山", useDomesticTab: true });
+      assert.deepStrictEqual(getDyLocationSearch({ data: {
+        location: "海花岛",
+        region: "海南省直辖县级行政区划",
+      } }), { keyword: "海南省 海花岛", useDomesticTab: true });
+      assert.deepStrictEqual(getDyLocationSearch({ data: {
+        location: "测试地点",
+        region: "未知行政区域",
+      } }), { keyword: "未知行政区域 测试地点", useDomesticTab: true });
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "古隆中",
         fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",

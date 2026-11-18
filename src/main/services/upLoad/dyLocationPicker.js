@@ -3,10 +3,11 @@ export function getDyLocationSearch(data = {}) {
   const locationData = data?.data || data;
   const region = String(locationData?.region || "").trim();
   const provinceTrimmedRegion = region.replace(/^.*?(?:省|自治区)/, "");
-  const cityRegion = provinceTrimmedRegion.match(/[\u4e00-\u9fff]+?(?:市|自治州|地区|盟|特别行政区)/)?.[0] || region;
+  const cityRegion = provinceTrimmedRegion.match(/[\u4e00-\u9fff]+?(?:市|自治州|地区|盟)/)?.[0];
+  const provinceRegion = region.match(/^[\u4e00-\u9fff]+?(?:省|自治区|特别行政区)/)?.[0];
   const location = String(locationData?.location || locationData?.address || "").trim();
   return {
-    keyword: [cityRegion, location].filter(Boolean).join(" "),
+    keyword: [cityRegion || provinceRegion || region, location].filter(Boolean).join(" "),
     useDomesticTab: Boolean(region),
   };
 }
