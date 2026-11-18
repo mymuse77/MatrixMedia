@@ -18,7 +18,7 @@ import {
   waitForDyPublishConfirmation,
 } from "./dyPublishConfirmation.js";
 import { revealPublishVerificationWindow } from "../publishWindowPresentation.js";
-import { clearDyLocation, getDyLocationSearch, inspectDyLocationPick, pickFirstDyLocation, selectDyDomesticTab } from "./dyLocationPicker.js";
+import { clearDyLocation, getDyLocationSearch, inspectDyLocationPick, pickBestDyLocation, selectDyDomesticTab } from "./dyLocationPicker.js";
 import { replaceDyDescription } from "./dyDescription.js";
 import { clickDyPublish } from "./dyPublishSubmit.js";
 import { observeDySubmitRequests } from "./dySubmitDiagnostics.js";
@@ -222,8 +222,9 @@ async function selectDyLocation(
   data,
   { pickTimeoutMs = DY_LOCATION_PICK_TIMEOUT_MS } = {},
 ) {
-  const { keyword: location, useDomesticTab } = getDyLocationSearch(data);
-  if (!location) {
+  const search = getDyLocationSearch(data);
+  const { keyword: location, locationName, useDomesticTab } = search;
+  if (!locationName) {
     console.log("[dy] 未提供 address/location，跳过地理位置");
     return { selected: false, skipped: true };
   }
@@ -939,7 +940,7 @@ async function selectDyLocation(
     });
   }
 
-  return pickFirstDyLocation(page, location, {
+  return pickBestDyLocation(page, search, {
     timeoutMs: Math.min(WAIT_SELECTOR_APPEAR_MS, pickTimeoutMs),
   });
 }

@@ -5,7 +5,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { clearDyLocation, getDyLocationSearch, inspectDyLocationPick, pickFirstDyLocation, selectDyDomesticTab } = require("../src/main/services/upLoad/dyLocationPicker.js");
+const { clearDyLocation, getDyLocationSearch, inspectDyLocationPick, pickBestDyLocation, selectDyDomesticTab } = require("../src/main/services/upLoad/dyLocationPicker.js");
 
 // 浏览器回调使用可控的 DOM 和时钟执行，覆盖选项顺序及点击后的真实状态转换。
 class Element {
@@ -56,8 +56,9 @@ class Element {
   }
 }
 
-function fixture(names = ["东风康明斯", "东风康明斯发动机有限公司"]) {
-  const keyword = "东风康明斯发动机有限公司";
+function fixture(names = ["东风康明斯", "东风康明斯发动机有限公司"], data = { location: "东风康明斯" }) {
+  const search = getDyLocationSearch(data);
+  const { keyword } = search;
   const body = new Element("body");
   // 来自实际发布页：城市 item 与地点 listbox 是兄弟节点，搜索 input 位于 semi-select 内。
   const scope = new Element("div", { class: "anchor-item-UTleEn" }, "", 100, 430);
@@ -93,8 +94,8 @@ function fixture(names = ["东风康明斯", "东风康明斯发动机有限公�
     }) || null,
   };
   input.blur = () => { document.activeElement = null; };
-  const state = { keyword, body, input, popup, rows, document, control, label, list, city, domestic, tabs, addOption, clicks: [], searches: 0, resets: 0 };
-  state.accept = ({ keepInput = false, selected = state.clicks[0] } = {}) => {
+  const state = { search, keyword, body, input, popup, rows, document, control, label, list, city, domestic, tabs, addOption, clicks: [], searches: 0, resets: 0 };
+  state.accept = ({ keepInput = false, selected = state.clicks.at(-1) } = {}) => {
     popup.hidden = true;
     control.setAttribute("class", "semi-select");
     label.setAttribute("class", "semi-select-selection-text");
@@ -155,6 +156,7 @@ async function withPage(state, onClick, action) {
     mouse: { click: async (x, y) => {
       const hit = state.document.elementFromPoint(x, y);
       const option = hit?.closest("[role='option']");
+      state.lastClickedOption = option;
       state.clicks.push(option?.querySelector("[class*='name-']")?.textContent || hit?.textContent);
       if (option) onClick();
       else if (hit === state.domestic) state.onDomesticClick?.();
@@ -172,7 +174,7 @@ function loadRetry(page, state, selectOverride) {
   return vm.runInNewContext(`(${source.slice(start, end).trim()})`, {
     DY_LOCATION_ATTEMPTS: 3,
     DY_LOCATION_PICK_TIMEOUT_MS: 500,
-    selectDyLocation: selectOverride || (async () => { state.searches += 1; return pickFirstDyLocation(page, state.keyword, { timeoutMs: 500 }); }),
+    selectDyLocation: selectOverride || (async () => { state.searches += 1; return pickBestDyLocation(page, state.search, { timeoutMs: 1_500 }); }),
     resetDyLocationAttempt: async () => { state.resets += 1; },
     throwIfPublishCanceled() {},
     console,
@@ -186,36 +188,45 @@ async function main() {
         location: "古隆中",
         region: "湖北省襄阳市襄城区",
         fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
-      } }), { keyword: "襄阳市 古隆中", useDomesticTab: true });
+      } }), { keyword: "襄阳市 古隆中", locationName: "古隆中", searchRegion: "襄阳市", useDomesticTab: true });
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "青秀山",
         region: "广西壮族自治区南宁市青秀区",
-      } }), { keyword: "南宁市 青秀山", useDomesticTab: true });
+      } }), { keyword: "南宁市 青秀山", locationName: "青秀山", searchRegion: "南宁市", useDomesticTab: true });
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "海花岛",
         region: "海南省直辖县级行政区划",
-      } }), { keyword: "海南省 海花岛", useDomesticTab: true });
+      } }), { keyword: "海南省 海花岛", locationName: "海花岛", searchRegion: "海南省", useDomesticTab: true });
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "测试地点",
         region: "未知行政区域",
-      } }), { keyword: "未知行政区域 测试地点", useDomesticTab: true });
+      } }), { keyword: "未知行政区域 测试地点", locationName: "测试地点", searchRegion: "未知行政区域", useDomesticTab: true });
       assert.deepStrictEqual(getDyLocationSearch({ data: {
         location: "古隆中",
         fullAddress: "湖北省襄阳市襄城区 303省道隆中路461-1号",
-      } }), { keyword: "古隆中", useDomesticTab: false });
+      } }), { keyword: "古隆中", locationName: "古隆中", searchRegion: "", useDomesticTab: false });
     }],
-    ["省市区和地点名称先切换国内，再选择国内结果第一条", async () => {
-      const state = fixture(["本地旧结果"]);
-      state.onDomesticClick = () => {
-        state.list.children = [];
-        state.addOption("国内第一条", 0);
-        state.addOption("国内第二条", 1);
+    ["切到国内后等待列表刷新和稳定，再选最相似的地点", async () => {
+      const state = fixture(["古隆中"], { location: "古隆中", region: "湖北省襄阳市襄城区" });
+      state.rows[0].querySelector("[class*='address-']").text = "湖北省襄阳市旧候选";
+      let clickedTab = false;
+      state.onDomesticClick = () => { clickedTab = true; };
+      state.onWait = (now) => {
+        if (clickedTab && now >= 3_300 && state.list.children[0] === state.rows[0]) {
+          state.list.children = [];
+          state.addOption("古隆中停车场", 0);
+          state.addOption("古隆中", 1);
+        }
       };
-      await withPage(state, () => { state.accept({ selected: "国内第一条" }); }, async (page) => {
+      await withPage(state, () => {
+        assert.ok(Date.now() >= 3_900, "国内列表刷新后应留出稳定时间");
+        state.accept();
+      }, async (page) => {
         await selectDyDomesticTab(page, state.keyword, { timeoutMs: 500 });
-        const result = await pickFirstDyLocation(page, state.keyword);
-        assert.strictEqual(result.label, "国内第一条");
-        assert.deepStrictEqual(state.clicks, ["国内", "国内第一条"]);
+        assert.ok(Date.now() >= 3_000, "切到国内后至少等待三秒");
+        const result = await pickBestDyLocation(page, state.search);
+        assert.strictEqual(result.label, "古隆中");
+        assert.deepStrictEqual(state.clicks, ["国内", "古隆中"]);
       });
     }],
     ["找不到国内选项时不选择本地结果", async () => {
@@ -226,25 +237,51 @@ async function main() {
         assert.deepStrictEqual(state.clicks, []);
       });
     }],
-    ["第一条无需包含完整关键词，第二条完全匹配也不能抢先", async () => {
-      const state = fixture(["襄阳康明斯", "东风康明斯发动机有限公司"]);
+    ["完全匹配的地点名称优先于排在前面的近似名称", async () => {
+      const state = fixture(["东风康明斯发动机公司", "东风康明斯发动机有限公司"], { location: "东风康明斯发动机有限公司" });
       await withPage(state, () => { state.accept(); }, async (page) => {
-        const picked = await pickFirstDyLocation(page, state.keyword);
-        assert.strictEqual(picked.label, "襄阳康明斯");
-        assert.deepStrictEqual(state.clicks, ["襄阳康明斯"]);
+        const picked = await pickBestDyLocation(page, state.search);
+        assert.strictEqual(picked.label, state.search.locationName);
+        assert.deepStrictEqual(state.clicks, [state.search.locationName]);
       });
     }],
-    ["短名称的第一条数据也必须保留，城市筛选和表单项不算结果", async () => {
-      const state = fixture(["康明", "东风康明斯发动机有限公司"]);
+    ["没有完全匹配时选择相似度最高的地点名称", async () => {
+      const state = fixture(["康明", "东风康明斯发动机公司"], { location: "东风康明斯发动机有限公司" });
       await withPage(state, () => { state.accept(); }, async (page) => {
-        assert.strictEqual((await pickFirstDyLocation(page, state.keyword)).label, "康明");
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).label, "东风康明斯发动机公司");
       });
+    }],
+    ["同名候选优先选搜索城市里的地址", async () => {
+      const state = fixture(["古隆中", "古隆中"], { region: "湖北省襄阳市襄城区", location: "古隆中" });
+      state.rows[0].querySelector("[class*='address-']").text = "湖北省武汉市洪山区";
+      await withPage(state, () => {
+        assert.strictEqual(state.lastClickedOption, state.rows[1]);
+        state.accept();
+      }, async (page) => {
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).selected, true);
+      });
+    }],
+    ["相似度太低、同名异地或多个同名地址无法区分时清空并跳过", async () => {
+      for (const [names, addresses] of [
+        [["游客中心地面停车场"], ["湖北省襄阳市"]],
+        [["古隆中"], ["湖北省武汉市洪山区"]],
+        [["古隆中", "古隆中"], ["湖北省襄阳市隆中路", "湖北省襄阳市东街"]],
+      ]) {
+        const state = fixture(names, { region: "湖北省襄阳市襄城区", location: "古隆中" });
+        state.rows.forEach((row, index) => { row.querySelector("[class*='address-']").text = addresses[index]; });
+        await withPage(state, () => { throw new Error("不能点击不可靠的地点"); }, async (page) => {
+          const result = await pickBestDyLocation(page, state.search, { timeoutMs: 1_500 });
+          assert.strictEqual(result.reason, "no-reliable-match");
+          assert.strictEqual(result.locationCleared, true);
+          assert.deepStrictEqual(state.clicks, []);
+        });
+      }
     }],
     ["城市item即便带option角色，也不能越过地点listbox被点选", async () => {
       const state = fixture();
       state.city.setAttribute("role", "option");
       await withPage(state, () => { state.accept(); }, async (page) => {
-        assert.strictEqual((await pickFirstDyLocation(page, state.keyword)).label, "东风康明斯");
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).label, "东风康明斯");
         assert.deepStrictEqual(state.clicks, ["东风康明斯"]);
       });
     }],
@@ -261,7 +298,7 @@ async function main() {
         assert.strictEqual(state.clicks.length, 1);
       });
     }],
-    ["显示的已选名称与点击首条不符时清除后跳过", async () => {
+    ["显示的已选名称与匹配的候选不符时清除后跳过", async () => {
       const state = fixture();
       await withPage(state, () => { state.accept({ selected: "其它地址" }); }, async (page) => {
         const result = await loadRetry(page, state)(page, { data: { address: state.keyword } });
@@ -270,11 +307,11 @@ async function main() {
         assert.strictEqual(state.clicks.length, 1);
       });
     }],
-    ["候选层向上展开时仍按列表第一条选择", async () => {
+    ["候选层向上展开时仍能选中匹配的地点", async () => {
       const state = fixture();
       state.input.top = 450;
       await withPage(state, () => { state.accept(); }, async (page) => {
-        assert.strictEqual((await pickFirstDyLocation(page, state.keyword)).label, "东风康明斯");
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).label, "东风康明斯");
       });
     }],
     ["点选后旧输入框消失仍首轮成功，不重新搜索三次", async () => {
@@ -290,7 +327,7 @@ async function main() {
     ["地点选中后保留搜索文字也能确认，不要求输入框清空", async () => {
       const state = fixture();
       await withPage(state, () => { state.accept({ keepInput: true }); }, async (page) => {
-        assert.strictEqual((await pickFirstDyLocation(page, state.keyword)).selected, true);
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).selected, true);
         assert.strictEqual(state.input.value, state.keyword);
       });
     }],
@@ -303,8 +340,8 @@ async function main() {
         assert.strictEqual(state.clicks.length, 1);
       });
     }],
-    ["等待异步搜索数据后选择第一条，加载期间不点城市筛选", async () => {
-      const state = fixture([]);
+    ["等待异步搜索数据出现和稳定，加载期间不点城市筛选", async () => {
+      const state = fixture([], { location: "首条搜索数据" });
       let loaded = false;
       state.onWait = (now) => {
         if (!loaded && now >= 600) {
@@ -313,7 +350,7 @@ async function main() {
         }
       };
       await withPage(state, () => { state.accept(); }, async (page) => {
-        assert.strictEqual((await pickFirstDyLocation(page, state.keyword)).label, "首条搜索数据");
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).label, "首条搜索数据");
         assert.deepStrictEqual(state.clicks, ["首条搜索数据"]);
       });
     }],
@@ -334,18 +371,18 @@ async function main() {
       await withPage(state, () => {}, async (page) => {
         const result = await loadRetry(page, state)(page, { data: { address: state.keyword } });
         assert.strictEqual(result.reason, "selection-unconfirmed");
-        assert.strictEqual(waited, 15_200);
+        assert.strictEqual(waited, 15_800);
         assert.strictEqual(state.searches, 1);
         assert.strictEqual(state.resets, 0);
         assert.strictEqual(state.clicks.length, 2);
         assert.strictEqual(state.input.value, "");
       });
     }],
-    ["重试时首条候选变化，不点击其他地点", async () => {
+    ["重试时目标候选变化，不点击其他地点", async () => {
       const state = fixture();
       state.onWait = (now) => { if (now === 10_000) state.rows[0].querySelector("[class*='name-']").text = "变更后的地点"; };
       await withPage(state, () => {}, async (page) => {
-        const result = await pickFirstDyLocation(page, state.keyword);
+        const result = await pickBestDyLocation(page, state.search);
         assert.strictEqual(result.reason, "selection-unconfirmed");
         assert.deepStrictEqual(state.clicks, ["东风康明斯"]);
         assert.strictEqual(state.input.value, "");
@@ -355,7 +392,7 @@ async function main() {
       const state = fixture();
       state.blockClearSelected = true;
       await withPage(state, () => { state.accept({ selected: "其它地址" }); }, async (page) => {
-        const result = await pickFirstDyLocation(page, state.keyword);
+        const result = await pickBestDyLocation(page, state.search);
         assert.strictEqual(result.skipped, true);
         assert.strictEqual(result.locationCleared, false);
         assert.strictEqual(state.clicks.length, 1);
@@ -441,20 +478,20 @@ async function main() {
         assert.strictEqual(await clearDyLocation(page), false);
       });
     }],
-    ["第一条被遮挡时不能越过它选择第二条", async () => {
+    ["匹配的候选被遮挡时不选择其他地点", async () => {
       const state = fixture();
       state.document.elementFromPoint = () => new Element("div", { class: "overlay" });
       await withPage(state, () => {}, async (page) => {
-        await assert.rejects(pickFirstDyLocation(page, state.keyword, { timeoutMs: 500 }), /first-option-covered/);
+        await assert.rejects(pickBestDyLocation(page, state.search, { timeoutMs: 1_500 }), /matched-option-covered/);
         assert.strictEqual(state.clicks.length, 0);
       });
     }],
     ["结果曾被遮挡后消失时仍报错，不能按无搜索结果放行", async () => {
       const state = fixture();
       state.document.elementFromPoint = () => new Element("div", { class: "overlay" });
-      state.onWait = () => { state.list.children = []; };
+      state.onWait = (now) => { if (now >= 900) state.list.children = []; };
       await withPage(state, () => { throw new Error("不能点击"); }, async (page) => {
-        await assert.rejects(pickFirstDyLocation(page, state.keyword, { timeoutMs: 500 }), /first-option-covered/);
+        await assert.rejects(pickBestDyLocation(page, state.search, { timeoutMs: 1_500 }), /matched-option-covered/);
         assert.strictEqual(state.input.value, state.keyword);
       });
     }],
