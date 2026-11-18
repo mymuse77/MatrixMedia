@@ -286,7 +286,7 @@ async function preloadScheduledRecord(record) {
   return preloadPromise;
 }
 
-function listScheduledRecords() {
+function listScheduledRecords(statuses = ["scheduled"]) {
   const result = changeData({
     fileName: "pushData",
     type: "get",
@@ -302,7 +302,7 @@ function listScheduledRecords() {
       if (
         item &&
         item.scheduledTask === true &&
-        item.publishStatus === "scheduled"
+        statuses.includes(item.publishStatus)
       ) {
         rows.push({ ...item, date: item.date || date });
       }
@@ -319,6 +319,30 @@ function listScheduledRecords() {
       : Number.POSITIVE_INFINITY;
     return leftPriority - rightPriority;
   });
+}
+
+export function cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey) {
+  const records = listScheduledRecords(["scheduled", "canceled"]).filter((record) =>
+    record.matrixTaskId === matrixTaskId &&
+    record.matrixItemId === itemId &&
+    record.idempotencyKey === idempotencyKey
+  );
+  if (records.length !== 1 || getPublishExecutionResult(records[0])) {
+    throw new Error("未找到可取消的定时计划，发布可能已开始，请刷新任务状态");
+  }
+
+  const [record] = records;
+  if (record.publishStatus === "canceled") return;
+  if (!updateRecord(record, {
+    publishStatus: "canceled",
+    lastPublishMessage: "发布计划已取消",
+    lastPublishAt: Date.now(),
+  })) {
+    throw new Error("客户端未能保存取消结果，请重试");
+  }
+  const key = getScheduledRecordKey(record);
+  clearTimeout(scheduledTimers.get(key));
+  scheduledTimers.delete(key);
 }
 
 export async function cancelScheduledPublishRecords(matrixTaskId) {
@@ -548,7 +572,15 @@ export function refreshScheduledPublishScheduler() {
     }
 
     void preloadScheduledRecord(record)
-      .then((preparedRecord) => schedulePublishRecord(preparedRecord, Date.now()))
+      .then(() => {
+        // 下载期间计划可能已取消，以磁盘上的最新状态为准。
+        const current = changeData({
+          fileName: "pushData",
+          type: "getById",
+          item: { id: record.id, date: record.date },
+        });
+        if (current?.success) schedulePublishRecord({ ...current.data, date: record.date });
+      })
       .catch((error) => {
         console.warn("[scheduledPublish] 定时视频预下载失败，将继续重试:", error?.message || error);
         updateRecord(record, {

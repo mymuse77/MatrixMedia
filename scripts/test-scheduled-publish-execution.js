@@ -62,6 +62,10 @@ function changeData(payload) {
   if (payload?.type === "get") {
     return { success: true, data: getRecordsByDate() };
   }
+  if (payload?.type === "getById") {
+    const record = records.find((entry) => entry.id === item.id && entry.date === item.date);
+    return { success: Boolean(record), data: cloneRecord(record) };
+  }
   return { success: true };
 }
 
@@ -169,6 +173,7 @@ function waitFor(predicate, timeoutMs = 6_000) {
 
 async function main() {
   const {
+    cancelScheduledPublishItem,
     createScheduledRecord,
     refreshScheduledPublishScheduler,
     schedulePublishRecord,
@@ -350,6 +355,30 @@ async function main() {
     await waitFor(() => events.some((event) => event.id === finalWriteRecord.id && event.publishStatus === "success"));
     assert.strictEqual(finalWriteRecord.publishStatus, "publishing", "模拟最终历史写入失败");
     failUpdate = null;
+
+    const canceledRecord = {
+      ...localRecord, id: "cancel-record", matrixTaskId: "cancel-task", matrixItemId: "cancel-item",
+      idempotencyKey: "cancel-key", publishStatus: "scheduled", scheduledPublishAt: Date.now() + 150,
+    };
+    const remainingRecord = { ...canceledRecord, id: "remaining-record", matrixItemId: "remaining-item", idempotencyKey: "remaining-key" };
+    const downloadingRecord = {
+      ...canceledRecord, id: "downloading-record", matrixItemId: "downloading-item", idempotencyKey: "downloading-key",
+      filePath: remoteUrl, sourceVideoUrl: remoteUrl, scheduledPublishAt: Date.now() + 45,
+    };
+    records.push(canceledRecord, remainingRecord, downloadingRecord);
+    schedulePublishRecord(canceledRecord);
+    schedulePublishRecord(remainingRecord);
+    assert.throws(() => cancelScheduledPublishItem("cancel-task", "cancel-item", "wrong-key"));
+    cancelScheduledPublishItem("cancel-task", "cancel-item", "cancel-key");
+    cancelScheduledPublishItem("cancel-task", "cancel-item", "cancel-key");
+    const beforeCancel = publishPayloads.length;
+    refreshScheduledPublishScheduler();
+    cancelScheduledPublishItem("cancel-task", "downloading-item", "downloading-key");
+    await waitFor(() => remainingRecord.publishStatus === "success");
+    assert.strictEqual(canceledRecord.publishStatus, "canceled");
+    assert.strictEqual(downloadingRecord.publishStatus, "canceled", "预下载完成后不能重新调度已取消的条目");
+    assert.strictEqual(publishPayloads.length, beforeCancel + 1, "只应执行同一任务下未取消的条目");
+    assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"));
 
     const stoppedRecord = { ...localRecord, id: "stopped-record", publishStatus: "scheduled", scheduledPublishAt: Date.now() + 100 };
     records.push(stoppedRecord);

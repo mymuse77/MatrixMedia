@@ -20,7 +20,7 @@ import { purgeAccountSession } from './accountSessionCleanup';
 import { isRemotePublishFile, resolvePublishFile } from './resolvePublishFile';
 import { getAppSettings } from './appSettings';
 import { notifyPublishSuccess } from './publishNotification';
-import { cancelScheduledPublishRecords, createScheduledRecord, schedulePublishRecord, subscribeScheduledPublishEvents } from './scheduledPublish';
+import { cancelScheduledPublishItem, cancelScheduledPublishRecords, createScheduledRecord, schedulePublishRecord, subscribeScheduledPublishEvents } from './scheduledPublish';
 import { resolveTaskTransportStatus } from './taskResultStatus';
 import {
   PLATFORM_SCHEDULE_MODE,
@@ -2275,12 +2275,13 @@ export async function handleGetPublishTaskStatus(taskData, wsClient) {
     }
 
     const results = getAllPushDataRecords()
-      .filter((record) => cleanText(record.taskId) === matrixTaskId)
+      .filter((record) => cleanText(record.taskId) === matrixTaskId && record.publishStatus !== 'canceled')
       .map((record) => {
         const status = normalizePublishSnapshotStatus(record);
         return {
           id: cleanText(record.id),
           itemId: cleanText(record.matrixItemId),
+          idempotencyKey: cleanText(record.idempotencyKey),
           phone: cleanText(record.phone),
           platform: cleanText(record.pt || record.platform),
           partition: cleanText(record.partition),
@@ -2357,6 +2358,17 @@ export async function handleCancelPublishSchedule(taskData, wsClient) {
     canceledCount,
     message: `已取消 ${canceledCount} 条本地定时发布计划`,
   };
+}
+
+export function handleCancelPublishScheduleItem({ data = {} }) {
+  const matrixTaskId = cleanText(data.matrixTaskId);
+  const itemId = cleanText(data.itemId);
+  const idempotencyKey = cleanText(data.idempotencyKey);
+  if (!matrixTaskId || !itemId || !idempotencyKey) {
+    throw new Error('缺少定时发布明细标识');
+  }
+  cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey);
+  return { success: true, matrixTaskId, itemId };
 }
 
 /**
@@ -2507,6 +2519,7 @@ export function registerWebSocketHandlers(wsClient) {
   wsClient.registerTaskHandler('cancel_publish_schedule', (taskData) =>
     handleCancelPublishSchedule(taskData, wsClient)
   );
+  wsClient.registerTaskHandler('cancel_publish_schedule_item', handleCancelPublishScheduleItem);
 
   // 11. 获取客户端状态
   wsClient.registerTaskHandler('get_client_status', (taskData) =>
