@@ -321,23 +321,39 @@ function listScheduledRecords(statuses = ["scheduled"]) {
   });
 }
 
-export function cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey) {
+export function getCanceledScheduledPublishItems(matrixTaskId) {
+  return new Set(listScheduledRecords(["canceled"])
+    .filter((record) => record.matrixTaskId === matrixTaskId)
+    .map((record) => JSON.stringify([record.matrixItemId, record.idempotencyKey])));
+}
+
+export function cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey, preparingRecord) {
   const records = listScheduledRecords(["scheduled", "canceled"]).filter((record) =>
     record.matrixTaskId === matrixTaskId &&
     record.matrixItemId === itemId &&
     record.idempotencyKey === idempotencyKey
   );
-  if (records.length !== 1 || getPublishExecutionResult(records[0])) {
+  const [record] = records;
+  if (records.length > 1 || (!record && !preparingRecord) || getPublishExecutionResult(record || preparingRecord)) {
     throw new Error("未找到可取消的定时计划，发布可能已开始，请刷新任务状态");
   }
 
-  const [record] = records;
-  if (record.publishStatus === "canceled") return;
-  if (!updateRecord(record, {
+  if (record?.publishStatus === "canceled") return;
+  const patch = {
     publishStatus: "canceled",
     lastPublishMessage: "发布计划已取消",
     lastPublishAt: Date.now(),
-  })) {
+  };
+  if (!record) {
+    const saved = changeData({
+      fileName: "pushData",
+      type: "add",
+      item: { ...preparingRecord, ...patch, scheduledTask: true },
+    });
+    if (saved?.success !== true) throw new Error("客户端未能保存取消结果，请重试");
+    return;
+  }
+  if (!updateRecord(record, patch)) {
     throw new Error("客户端未能保存取消结果，请重试");
   }
   const key = getScheduledRecordKey(record);

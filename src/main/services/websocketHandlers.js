@@ -20,7 +20,7 @@ import { purgeAccountSession } from './accountSessionCleanup';
 import { isRemotePublishFile, resolvePublishFile } from './resolvePublishFile';
 import { getAppSettings } from './appSettings';
 import { notifyPublishSuccess } from './publishNotification';
-import { cancelScheduledPublishItem, cancelScheduledPublishRecords, createScheduledRecord, schedulePublishRecord, subscribeScheduledPublishEvents } from './scheduledPublish';
+import { cancelScheduledPublishItem, cancelScheduledPublishRecords, createScheduledRecord, getCanceledScheduledPublishItems, schedulePublishRecord, subscribeScheduledPublishEvents } from './scheduledPublish';
 import { resolveTaskTransportStatus } from './taskResultStatus';
 import {
   PLATFORM_SCHEDULE_MODE,
@@ -1309,52 +1309,81 @@ async function prepareScheduledVideoFile(queued) {
   throw new Error('定时发布视频无法预下载：未找到本地文件或远程视频地址');
 }
 
+const preparingMatrixSchedules = new Map();
+
+function getMatrixScheduleKey(matrixTaskId, itemId, idempotencyKey) {
+  return JSON.stringify([matrixTaskId, itemId, idempotencyKey]);
+}
+
+async function prepareMatrixScheduledItems(queue, taskId, onScheduled) {
+  const plans = queue.map((queued) => ({
+    queued,
+    key: getMatrixScheduleKey(taskId, queued.itemId, queued.idempotencyKey),
+    canceled: false,
+  }));
+  const scheduledResults = [];
+  for (const plan of plans) preparingMatrixSchedules.set(plan.key, plan);
+  try {
+    for (const plan of plans) {
+      if (plan.canceled) continue;
+      const { queued } = plan;
+      const publishAt = formatScheduledPublishAt(queued.scheduledPublishAt);
+      if (!publishAt) throw new Error('定时发布任务缺少有效发布时间');
+      const preparedVideo = await prepareScheduledVideoFile(queued).catch((error) => {
+        if (plan.canceled) return null;
+        throw error;
+      });
+      if (plan.canceled) continue;
+
+      const scheduledRecord = createScheduledRecord({
+        ...queued.publishData,
+        matrixTaskId: taskId,
+        matrixItemId: queued.itemId,
+        filePath: preparedVideo.localPath,
+        selectedFile: path.basename(preparedVideo.localPath),
+        matrixSourceVideoPath: queued.videoPath || queued.videoUrl || '',
+        matrixSourceVideoUrl: preparedVideo.remoteUrl,
+        sourceVideoUrl: preparedVideo.remoteUrl,
+        downloadHeaders: preparedVideo.downloadHeaders,
+        downloadExpiresAt: preparedVideo.downloadExpiresAt,
+      }, publishAt);
+      const saved = changeData({ type: 'add', fileName: 'pushData', item: scheduledRecord });
+      if (saved?.success !== true) throw new Error('客户端未能保存定时发布计划');
+      plan.saved = true;
+      schedulePublishRecord(scheduledRecord);
+      onScheduled?.(queued.itemId);
+      scheduledResults.push({
+        itemId: queued.itemId,
+        idempotencyKey: queued.idempotencyKey,
+        executionToken: queued.executionToken,
+        phone: queued.phone,
+        platform: queued.platform,
+        videoPath: queued.videoPath,
+        videoUrl: queued.videoUrl,
+        status: 'scheduled',
+        scheduledPublishAt: queued.scheduledPublishAt,
+      });
+    }
+    const canceledIds = new Set(plans.filter((plan) => plan.canceled).map((plan) => plan.queued.itemId));
+    return scheduledResults.filter((item) => !canceledIds.has(item.itemId));
+  } finally {
+    for (const plan of plans) {
+      if (preparingMatrixSchedules.get(plan.key) === plan) preparingMatrixSchedules.delete(plan.key);
+    }
+  }
+}
+
 async function deferMixedImmediatePublishItems(publishQueue, taskId, nowMs = Date.now()) {
   const immediateQueue = [];
-  const scheduledResults = [];
-
+  const scheduledQueue = [];
   for (const queued of publishQueue) {
-    if (!isFutureScheduledPublishAt(queued.scheduledPublishAt, nowMs)) {
+    if (isFutureScheduledPublishAt(queued.scheduledPublishAt, nowMs) && formatScheduledPublishAt(queued.scheduledPublishAt)) {
+      scheduledQueue.push(queued);
+    } else {
       immediateQueue.push(queued);
-      continue;
     }
-
-    const scheduledPublishAt = formatScheduledPublishAt(queued.scheduledPublishAt);
-    if (!scheduledPublishAt) {
-      immediateQueue.push(queued);
-      continue;
-    }
-
-    const preparedVideo = await prepareScheduledVideoFile(queued);
-
-    const scheduledRecord = createScheduledRecord({
-      ...queued.publishData,
-      matrixTaskId: taskId,
-      matrixItemId: queued.itemId,
-      filePath: preparedVideo.localPath,
-      selectedFile: path.basename(preparedVideo.localPath),
-      matrixSourceVideoPath: queued.videoPath || queued.videoUrl || '',
-      matrixSourceVideoUrl: preparedVideo.remoteUrl,
-      sourceVideoUrl: preparedVideo.remoteUrl,
-      downloadHeaders: preparedVideo.downloadHeaders,
-      downloadExpiresAt: preparedVideo.downloadExpiresAt,
-    }, scheduledPublishAt, Date.now());
-
-    await changeData({ type: 'add', fileName: 'pushData', item: scheduledRecord });
-    schedulePublishRecord(scheduledRecord);
-    scheduledResults.push({
-      itemId: queued.itemId,
-      idempotencyKey: queued.idempotencyKey,
-      executionToken: queued.executionToken,
-      phone: queued.phone,
-      platform: queued.platform,
-      videoPath: queued.videoPath,
-      videoUrl: queued.videoUrl,
-      status: 'scheduled',
-      scheduledPublishAt: queued.scheduledPublishAt,
-    });
   }
-
+  const scheduledResults = await prepareMatrixScheduledItems(scheduledQueue, taskId);
   return { immediateQueue, scheduledResults };
 }
 
@@ -1809,7 +1838,7 @@ export async function handlePublishVideos(taskData, wsClient) {
   let successCount = 0;
   let failCount = 0;
   let detailIndex = 0;
-  const publishQueue = [];
+  let publishQueue = [];
 
   for (const { account, video, plannedItem } of publishPairs) {
     const phone = cleanText(account.phone);
@@ -1871,6 +1900,13 @@ export async function handlePublishVideos(taskData, wsClient) {
     detailIndex += 1;
   }
 
+  const scheduleMode = cleanText(data.scheduleMode);
+  const isMixedImmediatePublish = scheduleMode === 'immediate' && data.scheduleMixDistribution === true;
+  if (scheduleMode === 'scheduled' || isMixedImmediatePublish) {
+    const canceledItems = getCanceledScheduledPublishItems(taskId);
+    publishQueue = publishQueue.filter((item) => !canceledItems.has(JSON.stringify([item.itemId, item.idempotencyKey])));
+    if (publishQueue.length === 0) return { status: 'canceled', executionToken: cleanText(data.executionToken) };
+  }
   sortPublishQueueByScheduledAt(publishQueue);
 
   if (typeof wsClient.registerPublishTaskItems === 'function') {
@@ -1898,50 +1934,19 @@ export async function handlePublishVideos(taskData, wsClient) {
     }
   }
 
-  if (cleanText(data.scheduleMode) === 'scheduled') {
-    const scheduledResults = [];
+  if (scheduleMode === 'scheduled') {
+    let scheduledResults;
     try {
-      for (const queued of publishQueue) {
-        const publishAt = formatScheduledPublishAt(queued.scheduledPublishAt);
-        if (!publishAt) {
-          throw new Error('定时发布任务缺少有效发布时间');
-        }
-        const preparedVideo = await prepareScheduledVideoFile(queued);
-        const scheduledRecord = createScheduledRecord({
-          ...queued.publishData,
-          matrixTaskId: taskId,
-          matrixItemId: queued.itemId,
-          filePath: preparedVideo.localPath,
-          selectedFile: path.basename(preparedVideo.localPath),
-          matrixSourceVideoPath: queued.videoPath || queued.videoUrl || '',
-          matrixSourceVideoUrl: preparedVideo.remoteUrl,
-          sourceVideoUrl: preparedVideo.remoteUrl,
-          downloadHeaders: preparedVideo.downloadHeaders,
-          downloadExpiresAt: preparedVideo.downloadExpiresAt,
-        }, publishAt);
-        await changeData({ type: 'add', fileName: 'pushData', item: scheduledRecord });
-        schedulePublishRecord(scheduledRecord);
-        if (typeof wsClient.updatePublishTaskItem === 'function') {
-          wsClient.updatePublishTaskItem(taskId, queued.itemId, 'scheduled');
-        }
-        scheduledResults.push({
-          itemId: queued.itemId,
-          idempotencyKey: queued.idempotencyKey,
-          executionToken: queued.executionToken,
-          phone: queued.phone,
-          platform: queued.platform,
-          videoPath: queued.videoPath,
-          videoUrl: queued.videoUrl,
-          status: 'scheduled',
-          scheduledPublishAt: queued.scheduledPublishAt,
-        });
-      }
+      scheduledResults = await prepareMatrixScheduledItems(publishQueue, taskId, (itemId) => {
+        wsClient.updatePublishTaskItem?.(taskId, itemId, 'scheduled');
+      });
     } catch (error) {
       await cancelScheduledPublishRecords(taskId).catch((cleanupError) => {
         console.warn('[WebSocket] 清理失败的定时发布计划失败:', cleanupError?.message || cleanupError);
       });
       throw error;
     }
+    if (scheduledResults.length === 0) return { status: 'canceled', executionToken: cleanText(data.executionToken) };
     wsClient.sendProgress(taskId, 100, `已写入 ${scheduledResults.length} 条定时发布计划`);
     return {
       success: true,
@@ -1956,8 +1961,6 @@ export async function handlePublishVideos(taskData, wsClient) {
     };
   }
 
-  const isMixedImmediatePublish =
-    cleanText(data.scheduleMode) === 'immediate' && data.scheduleMixDistribution === true;
   let mixedImmediateSchedule;
   try {
     mixedImmediateSchedule = isMixedImmediatePublish
@@ -1971,16 +1974,12 @@ export async function handlePublishVideos(taskData, wsClient) {
   }
   const immediatePublishQueue = mixedImmediateSchedule.immediateQueue;
   const scheduledResults = mixedImmediateSchedule.scheduledResults;
+  if (isMixedImmediatePublish && immediatePublishQueue.length === 0 && scheduledResults.length === 0) {
+    return { status: 'canceled', executionToken: cleanText(data.executionToken) };
+  }
 
-  if (typeof wsClient.updatePublishTaskItem === 'function') {
-    const scheduledItemIds = new Set(scheduledResults.map((item) => item.itemId));
-    for (const queued of publishQueue) {
-      wsClient.updatePublishTaskItem(
-        taskId,
-        queued.itemId,
-        scheduledItemIds.has(queued.itemId) ? 'scheduled' : 'queued',
-      );
-    }
+  for (const item of scheduledResults) {
+    wsClient.updatePublishTaskItem?.(taskId, item.itemId, 'scheduled');
   }
 
   try {
@@ -2194,10 +2193,11 @@ export async function handlePublishVideos(taskData, wsClient) {
 
   wsClient.sendProgress(taskId, 100, `批量发布完成：成功 ${successCount}，失败 ${failCount}`);
 
+  const completed = successCount === immediatePublishQueue.length;
   return {
-    success: successCount === total,
+    success: completed,
     action: 'publish_videos',
-    status: successCount === total ? 'completed' : successCount > 0 ? 'partial' : 'failed',
+    status: completed ? 'completed' : successCount > 0 ? 'partial' : 'failed',
     matrixTaskId: cleanText(data.matrixTaskId) || taskId,
     taskName,
     total,
@@ -2360,15 +2360,24 @@ export async function handleCancelPublishSchedule(taskData, wsClient) {
   };
 }
 
-export function handleCancelPublishScheduleItem({ data = {} }) {
+export async function handleCancelPublishScheduleItem({ data = {} }, wsClient) {
   const matrixTaskId = cleanText(data.matrixTaskId);
   const itemId = cleanText(data.itemId);
   const idempotencyKey = cleanText(data.idempotencyKey);
-  if (!matrixTaskId || !itemId || !idempotencyKey) {
+  const { actorUserId, proof } = data;
+  if (!matrixTaskId || !itemId || !idempotencyKey || !actorUserId || !proof) {
     throw new Error('缺少定时发布明细标识');
   }
-  cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey);
-  return { success: true, matrixTaskId, itemId };
+  const plan = preparingMatrixSchedules.get(getMatrixScheduleKey(matrixTaskId, itemId, idempotencyKey));
+  const preparingRecord = plan && !plan.saved ? {
+    ...plan.queued.publishData,
+    matrixTaskId,
+    scheduledPublishAt: plan.queued.scheduledPublishAt,
+  } : undefined;
+  cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey, preparingRecord);
+  if (plan) plan.canceled = true;
+  wsClient?.updatePublishTaskItem?.(matrixTaskId, itemId, 'canceled');
+  return { action: 'cancel_publish_schedule_item', success: true, matrixTaskId, itemId, idempotencyKey, actorUserId, proof };
 }
 
 /**
@@ -2519,7 +2528,7 @@ export function registerWebSocketHandlers(wsClient) {
   wsClient.registerTaskHandler('cancel_publish_schedule', (taskData) =>
     handleCancelPublishSchedule(taskData, wsClient)
   );
-  wsClient.registerTaskHandler('cancel_publish_schedule_item', handleCancelPublishScheduleItem);
+  wsClient.registerTaskHandler('cancel_publish_schedule_item', (taskData) => handleCancelPublishScheduleItem(taskData, wsClient));
 
   // 11. 获取客户端状态
   wsClient.registerTaskHandler('get_client_status', (taskData) =>

@@ -87,6 +87,19 @@ async function main() {
   await afterRestart.deliverTaskResult(diskKey, diskEntry);
   assert.strictEqual(diskStore.load().length, 0, "服务端保存确认后才能移除结果");
 
+  const cancelOffline = new WebSocketClient({ resultStore: diskStore });
+  await cancelOffline.sendTaskResult("cancel-request", "success", {
+    action: "cancel_publish_schedule_item", matrixTaskId: "parent-task", itemId: "canceled-item",
+    idempotencyKey: "cancel-key", actorUserId: "user", proof: "server-proof", success: true,
+  });
+  const cancelAfterRestart = new WebSocketClient({ resultStore: diskStore });
+  cancelAfterRestart.socket = fakeSocket;
+  cancelAfterRestart.isConnected = true;
+  const [cancelKey, cancelEntry] = [...cancelAfterRestart.resultOutbox.entries()][0];
+  assert.strictEqual(cancelEntry.result.data.proof, "server-proof");
+  await cancelAfterRestart.deliverTaskResult(cancelKey, cancelEntry);
+  assert.strictEqual(diskStore.load().length, 0, "取消确认应在重连后补报并收到服务端持久化回执");
+
   client.connect();
   assert.strictEqual(capturedOptions.reconnection, true);
   assert.strictEqual(capturedOptions.reconnectionAttempts, Infinity);

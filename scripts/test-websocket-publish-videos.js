@@ -29,6 +29,7 @@ const taskResultEvents = [];
 const changeDataCalls = [];
 const resolvePublishCalls = [];
 const scheduledPublishRecords = [];
+const canceledSchedules = new Map();
 const preflightCalls = [];
 const publishLifecycleEvents = [];
 const pageFailuresByPhone = new Map();
@@ -56,7 +57,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
 
   if (request === "../server/utils") {
     return {
-      changeData: async (payload) => {
+      changeData: (payload) => {
         changeDataCalls.push(payload);
         return publishStore ? publishStore(payload) : { success: true, recordId: payload.item?.id };
       },
@@ -194,6 +195,14 @@ Module._load = function patchedLoad(request, parent, isMain) {
 
   if (request === "./scheduledPublish") {
     return {
+      cancelScheduledPublishItem(taskId, itemId, key, preparingRecord) {
+        assert.strictEqual(preparingRecord?.matrixItemId, itemId, "预下载期间应定位到准备中的明细");
+        assert.strictEqual(preparingRecord?.idempotencyKey, key);
+        const items = canceledSchedules.get(taskId) || new Set();
+        items.add(JSON.stringify([itemId, key]));
+        canceledSchedules.set(taskId, items);
+      },
+      getCanceledScheduledPublishItems: (taskId) => canceledSchedules.get(taskId) || new Set(),
       cancelScheduledPublishRecords: async () => 0,
       createScheduledRecord: (publishData, scheduledPublishAt) => ({
         ...publishData,
@@ -225,7 +234,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
 };
 
 async function main() {
-  const { handlePublishVideo, handlePublishVideos, handleGetPublishTaskStatus, handleVerifyPublishResult, registerWebSocketHandlers } = require("../src/main/services/websocketHandlers");
+  const { handlePublishVideo, handlePublishVideos, handleGetPublishTaskStatus, handleVerifyPublishResult,
+    handleCancelPublishScheduleItem, registerWebSocketHandlers } = require("../src/main/services/websocketHandlers");
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrixmedia-publish-"));
   const firstVideoPath = path.join(tempDir, "video-a.mp4");
@@ -910,6 +920,32 @@ async function main() {
       { itemId: "mixed-scheduled-item", success: undefined, status: "scheduled" },
     ],
   );
+
+  const preparingTask = {
+    taskId: "cancel-while-preparing",
+    type: "publish_videos",
+    data: {
+      scheduleMode: "immediate",
+      scheduleMixDistribution: true,
+      accounts: [{ id: "account-1", phone: "13800138000", platform }],
+      videos: [{ id: "video-1", videoPath: "http://127.0.0.1:3000/video.mp4" }],
+      publishItems: [{
+        itemId: "preparing-item", idempotencyKey: "preparing-key", accountId: "account-1", platform,
+        videoId: "video-1", scheduledPublishAt: Date.now() + 60_000,
+      }],
+    },
+  };
+  const beforePreparing = scheduledPublishRecords.length;
+  const preparing = handlePublishVideos(preparingTask, wsClient);
+  const canceled = await handleCancelPublishScheduleItem({ data: {
+    matrixTaskId: preparingTask.taskId, itemId: "preparing-item", idempotencyKey: "preparing-key",
+    actorUserId: "user", proof: "server-proof",
+  } });
+  assert.strictEqual(canceled.action, "cancel_publish_schedule_item");
+  assert.strictEqual((await preparing).status, "canceled");
+  assert.strictEqual((await handlePublishVideos(preparingTask, wsClient)).status, "canceled");
+  assert.strictEqual(scheduledPublishRecords.length, beforePreparing, "下载完成和任务重发都不能恢复已取消计划");
+
   const retryPayloadStart = capturedPublishPayloads.length;
   const retryDownloadsStart = resolvePublishCalls.length;
   const retryUpdatesStart = changeDataCalls.length;

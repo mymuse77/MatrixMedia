@@ -334,6 +334,10 @@ class WebSocketClient {
             return;
           }
 
+          if (type === 'publish_videos' && result?.status === 'canceled') {
+            this.finalizeTaskTracking(taskId, { ...result, status: 'completed' });
+            return;
+          }
           this.sendTaskResult(
             taskId,
             resolveTaskTransportStatus(type, result),
@@ -455,7 +459,7 @@ class WebSocketClient {
     const normalizedItemId = String(itemId || '').trim();
     if (!itemStates || !normalizedItemId) return;
     const item = itemStates.get(normalizedItemId);
-    if (!item) return;
+    if (!item || item.state === 'canceled') return;
     Object.assign(item, patch);
     item.state = state;
   }
@@ -504,6 +508,15 @@ class WebSocketClient {
    * 发送任务执行结果
    */
   sendTaskResult(taskId, status, data) {
+    if (data?.action === 'publish_videos' && Array.isArray(data.results)) {
+      const items = this.publishTaskItemsByTaskId.get(taskId);
+      const results = data.results.filter((item) => item.status !== 'scheduled' || items?.get(item.itemId)?.state !== 'canceled');
+      if (results.length !== data.results.length && results.length === 0) {
+        this.finalizeTaskTracking(taskId, { ...data, status: 'completed' });
+        return Promise.resolve(true);
+      }
+      if (results.length !== data.results.length) data = { ...data, results };
+    }
     const result = {
       clientType: config.clientType,
       clientId: this.clientId,
@@ -517,7 +530,9 @@ class WebSocketClient {
     const snapshot = JSON.parse(JSON.stringify(result));
     const key = JSON.stringify(snapshot);
     const type = this.taskTypeById.get(taskId) || snapshot.data?.action;
-    const entry = { result: snapshot, durable: type === 'publish_video' || type === 'publish_videos', attempts: 0, nextAttemptAt: 0 };
+    const durable = type === 'publish_video' || type === 'publish_videos' ||
+      (type === 'cancel_publish_schedule_item' && snapshot.data?.success === true);
+    const entry = { result: snapshot, durable, attempts: 0, nextAttemptAt: 0 };
     this.resultOutbox.set(key, entry);
     const persisted = entry.durable ? this.persistResultOutbox() : false;
     if (entry.durable) console.info('[publish-sync] queued', { ...this.describeResult(entry), persisted });
@@ -733,7 +748,7 @@ class WebSocketClient {
           const futureIds = new Set((Array.isArray(data.publishItems) ? data.publishItems : [])
             .filter((item) => Number(item.scheduledPublishAt) > Date.now())
             .map((item) => String(item.itemId || item.id || '')));
-          const listedItems = [...itemStates.values()].filter((item) => item.state !== 'scheduled' &&
+          const listedItems = [...itemStates.values()].filter((item) => item.state !== 'scheduled' && item.state !== 'canceled' &&
             (item.state === 'success' || item.state === 'failed' || !futureIds.has(item.itemId)));
           if (listedItems.length === 0) return null;
           return {

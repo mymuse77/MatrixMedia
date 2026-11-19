@@ -22,6 +22,7 @@ const notifications = [];
 const queuedPublishReplies = [];
 const savedExecutions = new Map();
 let failUpdate = null;
+let onPublishStarted;
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrixmedia-scheduled-execution-"));
 
 function cloneRecord(record) {
@@ -124,6 +125,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
       getPublishExecutionResult: (data) => savedExecutions.get(data?.matrixItemId) || null,
       runPuppeteerTask(taskPayload, transport, onFinish) {
         publishPayloads.push(taskPayload);
+        onPublishStarted?.();
         setImmediate(() => {
           const queuedReply = queuedPublishReplies.shift();
           if (queuedReply) {
@@ -175,6 +177,7 @@ async function main() {
   const {
     cancelScheduledPublishItem,
     createScheduledRecord,
+    getCanceledScheduledPublishItems,
     refreshScheduledPublishScheduler,
     schedulePublishRecord,
     stopScheduledPublishScheduler,
@@ -374,11 +377,22 @@ async function main() {
     const beforeCancel = publishPayloads.length;
     refreshScheduledPublishScheduler();
     cancelScheduledPublishItem("cancel-task", "downloading-item", "downloading-key");
+    onPublishStarted = () => {
+      assert.strictEqual(remainingRecord.publishStatus, "publishing");
+      assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"));
+    };
     await waitFor(() => remainingRecord.publishStatus === "success");
+    onPublishStarted = undefined;
     assert.strictEqual(canceledRecord.publishStatus, "canceled");
     assert.strictEqual(downloadingRecord.publishStatus, "canceled", "预下载完成后不能重新调度已取消的条目");
     assert.strictEqual(publishPayloads.length, beforeCancel + 1, "只应执行同一任务下未取消的条目");
     assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"));
+
+    const preparingRecord = { ...canceledRecord, id: "preparing-record", matrixItemId: "preparing-item", idempotencyKey: "preparing-key" };
+    cancelScheduledPublishItem("cancel-task", "preparing-item", "preparing-key", preparingRecord);
+    cancelScheduledPublishItem("cancel-task", "preparing-item", "preparing-key");
+    assert.ok(getCanceledScheduledPublishItems("cancel-task").has(JSON.stringify(["preparing-item", "preparing-key"])));
+    assert.strictEqual(records.filter((entry) => entry.id === "preparing-record").length, 1);
 
     const stoppedRecord = { ...localRecord, id: "stopped-record", publishStatus: "scheduled", scheduledPublishAt: Date.now() + 100 };
     records.push(stoppedRecord);
