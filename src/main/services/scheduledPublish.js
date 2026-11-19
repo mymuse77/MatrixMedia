@@ -73,7 +73,7 @@ export function parsePublishAt(value, nowMs = Date.now()) {
   const parsed = parseDateParts(value);
   if (!parsed.ok) return parsed;
   if (parsed.value <= nowMs) {
-    return { ok: false, error: "定时发布时间必须是未来时间" };
+    return { ok: false, expired: true, error: "定时发布时间必须是未来时间" };
   }
   return { ok: true, value: parsed.value, text: parsed.text };
 }
@@ -328,13 +328,20 @@ export function getCanceledScheduledPublishItems(matrixTaskId) {
 }
 
 export function cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey, preparingRecord) {
-  const records = listScheduledRecords(["scheduled", "canceled"]).filter((record) =>
+  const records = listScheduledRecords(["scheduled", "canceled", "publishing", "success"]).filter((record) =>
     record.matrixTaskId === matrixTaskId &&
     record.matrixItemId === itemId &&
     record.idempotencyKey === idempotencyKey
   );
   const [record] = records;
-  if (records.length > 1 || (!record && !preparingRecord) || getPublishExecutionResult(record || preparingRecord)) {
+  const executed = getPublishExecutionResult({ matrixItemId: itemId, idempotencyKey });
+  if (executed?.status === true || (records.length === 1 && record.publishStatus === "success")) {
+    throw new Error("取消失败，视频已成功发布");
+  }
+  if (records.length === 1 && record.publishStatus === "publishing") {
+    throw new Error("发布已开始，无法取消，请查看后续发布结果");
+  }
+  if (records.length > 1 || (!record && !preparingRecord) || executed) {
     throw new Error("未找到可取消的定时计划，发布可能已开始，请刷新任务状态");
   }
 

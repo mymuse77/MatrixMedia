@@ -99,6 +99,18 @@ async function main() {
   assert.strictEqual(cancelEntry.result.data.proof, "server-proof");
   await cancelAfterRestart.deliverTaskResult(cancelKey, cancelEntry);
   assert.strictEqual(diskStore.load().length, 0, "取消确认应在重连后补报并收到服务端持久化回执");
+  const rejectionOffline = new WebSocketClient({ resultStore: diskStore });
+  await rejectionOffline.sendTaskResult("reject-cancel", "failed", {
+    action: "cancel_publish_schedule_item", matrixTaskId: "parent-task", itemId: "item",
+    idempotencyKey: "key", actorUserId: "user", proof: "server-proof", success: false, error: "发布已开始，无法取消",
+  });
+  const rejectionAfterRestart = new WebSocketClient({ resultStore: diskStore });
+  rejectionAfterRestart.socket = fakeSocket;
+  rejectionAfterRestart.isConnected = true;
+  const [rejectKey, rejectEntry] = [...rejectionAfterRestart.resultOutbox.entries()][0];
+  assert.strictEqual(rejectEntry.result.data.success, false);
+  await rejectionAfterRestart.deliverTaskResult(rejectKey, rejectEntry);
+  assert.strictEqual(diskStore.load().length, 0, "取消拒绝也应在重连后补报");
 
   client.connect();
   assert.strictEqual(capturedOptions.reconnection, true);

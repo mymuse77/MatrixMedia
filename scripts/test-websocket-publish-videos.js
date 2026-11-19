@@ -135,6 +135,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
       resolvePublishFile: async (file, options = {}) => {
         resolvePublishCalls.push({ file, options });
         const raw = String(file || "").trim();
+        if (raw.endsWith("/preload-failure.mp4")) throw new Error("模拟下载失败");
+        if (raw.endsWith("/preload-misses-deadline.mp4")) preparationElapsed += 90_000;
 
         if (/^https?:\/\//i.test(raw)) {
           if (simulateSlowPreparation) preparationElapsed += 90 * 1000;
@@ -204,6 +206,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
       },
       getCanceledScheduledPublishItems: (taskId) => canceledSchedules.get(taskId) || new Set(),
       cancelScheduledPublishRecords: async () => 0,
+      parsePublishAt: (text, now) => ({ expired: new Date(text.replace(" ", "T")).getTime() <= now }),
       createScheduledRecord: (publishData, scheduledPublishAt) => ({
         ...publishData,
         id: `scheduled-${scheduledPublishRecords.length + 1}`,
@@ -935,6 +938,62 @@ async function main() {
       }],
     },
   };
+  const failedPreload = {
+    ...preparingTask.data.publishItems[0],
+    itemId: "failed-preload", idempotencyKey: "failed-preload-key", phone: "preload-failure-account",
+    videoPath: "http://127.0.0.1:3000/preload-failure.mp4", scheduledPublishAt: Date.now() + 60_000,
+  };
+  const laterSchedule = {
+    ...failedPreload, itemId: "later-schedule", idempotencyKey: "later-schedule-key",
+    videoPath: secondVideoPath, scheduledPublishAt: Date.now() + 120_000,
+  };
+  const immediate = {
+    ...failedPreload, itemId: "immediate-after-preload-failure", idempotencyKey: "immediate-after-preload-failure-key",
+    videoPath: firstVideoPath, scheduledPublishAt: Date.now() - 1_000,
+  };
+  const publishCountBeforeFailure = capturedPublishPayloads.length;
+  const scheduleCountBeforeFailure = scheduledPublishRecords.length;
+  const mixedWithFailure = await handlePublishVideos({
+    ...preparingTask, taskId: "mixed-with-failed-preload",
+    data: { ...preparingTask.data, publishItems: [immediate, failedPreload, laterSchedule] },
+  }, wsClient);
+  assert.strictEqual(mixedWithFailure.status, "running");
+  assert.strictEqual(mixedWithFailure.successCount, 1);
+  assert.strictEqual(mixedWithFailure.failCount, 1);
+  assert.match(mixedWithFailure.results.find((item) => item.itemId === failedPreload.itemId).error, /视频预下载失败/);
+  assert.strictEqual(capturedPublishPayloads.length, publishCountBeforeFailure + 1);
+  assert.strictEqual(scheduledPublishRecords.length, scheduleCountBeforeFailure + 1);
+  assert.strictEqual(scheduledPublishRecords.at(-1).matrixItemId, laterSchedule.itemId);
+
+  const scheduledWithFailure = await handlePublishVideos({
+    ...preparingTask, taskId: "scheduled-with-failed-preload",
+    data: { ...preparingTask.data, scheduleMode: "scheduled", publishItems: [failedPreload] },
+  }, wsClient);
+  assert.strictEqual(scheduledWithFailure.status, "failed");
+  assert.strictEqual(scheduledWithFailure.results[0].itemId, failedPreload.itemId);
+  assert.strictEqual(scheduledWithFailure.failCount, 1);
+
+  const clockBeforeDeadlineTest = Date.now;
+  try {
+    Date.now = () => clockBeforeDeadlineTest() + preparationElapsed;
+    const missedDeadline = {
+      ...failedPreload, itemId: "missed-deadline", idempotencyKey: "missed-deadline-key",
+      videoPath: "http://127.0.0.1:3000/preload-misses-deadline.mp4",
+    };
+    const readyLater = { ...laterSchedule, itemId: "ready-later", idempotencyKey: "ready-later-key" };
+    const publishNow = { ...immediate, itemId: "publish-after-expiry", idempotencyKey: "publish-after-expiry-key" };
+    const result = await handlePublishVideos({
+      ...preparingTask, taskId: "mixed-with-expired-preload",
+      data: { ...preparingTask.data, publishItems: [publishNow, missedDeadline, readyLater] },
+    }, wsClient);
+    assert.strictEqual(result.results.find((item) => item.itemId === missedDeadline.itemId).status, "expired");
+    assert.strictEqual(result.results.find((item) => item.itemId === publishNow.itemId).success, true);
+    assert.strictEqual(scheduledPublishRecords.at(-1).matrixItemId, readyLater.itemId);
+  } finally {
+    Date.now = clockBeforeDeadlineTest;
+    preparationElapsed = 0;
+  }
+
   const beforePreparing = scheduledPublishRecords.length;
   const preparing = handlePublishVideos(preparingTask, wsClient);
   const canceled = await handleCancelPublishScheduleItem({ data: {
@@ -1122,6 +1181,18 @@ async function main() {
     const unknownBatchSnapshot = await handleGetPublishTaskStatus({ taskId: "unknown-batch-snapshot", data: { matrixTaskId: "unknown-batch-task" } }, wsClient);
     assert.strictEqual(unknownBatchSnapshot.results[0].confirmationUnknown, true, "批量发布失败的快照必须保留待核验标记");
     pageFailuresByPhone.delete(batchUnknownPhone);
+    const statusTaskId = "scheduled-snapshot";
+    for (const publishStatus of ["scheduled", "publishing"]) {
+      await publishStore({ type: "add", fileName: "pushData", item: {
+        id: publishStatus, taskId: statusTaskId, date: readRecords()[0].date, scheduledTask: true,
+        matrixItemId: publishStatus, executionToken: "status-token", publishStatus,
+      } });
+    }
+    const statusSnapshot = await handleGetPublishTaskStatus({ taskId: "snapshot", data: { matrixTaskId: statusTaskId } }, wsClient);
+    assert.strictEqual(statusSnapshot.results.find(({ itemId }) => itemId === "scheduled").status, "scheduled");
+    assert.strictEqual(statusSnapshot.results.find(({ itemId }) => itemId === "publishing").status, "running");
+    assert.strictEqual(statusSnapshot.pendingCount, 1);
+    assert.strictEqual(statusSnapshot.runningCount, 1);
   } finally {
     publishStore = null;
     publishFailuresByPhone.delete(replayPhone);

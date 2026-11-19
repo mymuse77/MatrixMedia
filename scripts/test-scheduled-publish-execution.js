@@ -379,14 +379,14 @@ async function main() {
     cancelScheduledPublishItem("cancel-task", "downloading-item", "downloading-key");
     onPublishStarted = () => {
       assert.strictEqual(remainingRecord.publishStatus, "publishing");
-      assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"));
+      assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"), /发布已开始，无法取消/);
     };
     await waitFor(() => remainingRecord.publishStatus === "success");
     onPublishStarted = undefined;
     assert.strictEqual(canceledRecord.publishStatus, "canceled");
     assert.strictEqual(downloadingRecord.publishStatus, "canceled", "预下载完成后不能重新调度已取消的条目");
     assert.strictEqual(publishPayloads.length, beforeCancel + 1, "只应执行同一任务下未取消的条目");
-    assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"));
+    assert.throws(() => cancelScheduledPublishItem("cancel-task", "remaining-item", "remaining-key"), /取消失败，视频已成功发布/);
 
     const preparingRecord = { ...canceledRecord, id: "preparing-record", matrixItemId: "preparing-item", idempotencyKey: "preparing-key" };
     cancelScheduledPublishItem("cancel-task", "preparing-item", "preparing-key", preparingRecord);

@@ -20,7 +20,7 @@ import { purgeAccountSession } from './accountSessionCleanup';
 import { isRemotePublishFile, resolvePublishFile } from './resolvePublishFile';
 import { getAppSettings } from './appSettings';
 import { notifyPublishSuccess } from './publishNotification';
-import { cancelScheduledPublishItem, cancelScheduledPublishRecords, createScheduledRecord, getCanceledScheduledPublishItems, schedulePublishRecord, subscribeScheduledPublishEvents } from './scheduledPublish';
+import { cancelScheduledPublishItem, cancelScheduledPublishRecords, createScheduledRecord, getCanceledScheduledPublishItems, parsePublishAt, schedulePublishRecord, subscribeScheduledPublishEvents } from './scheduledPublish';
 import { resolveTaskTransportStatus } from './taskResultStatus';
 import {
   PLATFORM_SCHEDULE_MODE,
@@ -123,7 +123,8 @@ function normalizePublishSnapshotStatus(record) {
   if (rawStatus === 'failed' || rawStatus === 'skipped' || rawStatus === 'interrupted') {
     return 'failed';
   }
-  if (rawStatus === 'publishing' || rawStatus === 'scheduled') return 'running';
+  if (rawStatus === 'scheduled') return 'scheduled';
+  if (rawStatus === 'publishing') return 'running';
   if (Number(record?.publishSuccessCount) > 0) return 'success';
   if (Number(record?.publishFailCount) > 0) return 'failed';
   return 'pending';
@@ -134,7 +135,7 @@ function summarizePublishSnapshotStatus(results) {
   const failCount = results.filter(item => item.status === 'failed').length;
   const expiredCount = results.filter(item => item.status === 'expired').length;
   const runningCount = results.filter(item => item.status === 'running').length;
-  const pendingCount = results.filter(item => item.status === 'pending').length;
+  const pendingCount = results.filter(item => item.status === 'pending' || item.status === 'scheduled').length;
   const total = results.length;
 
   const status =
@@ -1315,13 +1316,14 @@ function getMatrixScheduleKey(matrixTaskId, itemId, idempotencyKey) {
   return JSON.stringify([matrixTaskId, itemId, idempotencyKey]);
 }
 
-async function prepareMatrixScheduledItems(queue, taskId, onScheduled) {
+async function prepareMatrixScheduledItems(queue, taskId, onPlanStatus) {
   const plans = queue.map((queued) => ({
     queued,
     key: getMatrixScheduleKey(taskId, queued.itemId, queued.idempotencyKey),
     canceled: false,
   }));
   const scheduledResults = [];
+  const failedResults = [];
   for (const plan of plans) preparingMatrixSchedules.set(plan.key, plan);
   try {
     for (const plan of plans) {
@@ -1329,11 +1331,36 @@ async function prepareMatrixScheduledItems(queue, taskId, onScheduled) {
       const { queued } = plan;
       const publishAt = formatScheduledPublishAt(queued.scheduledPublishAt);
       if (!publishAt) throw new Error('定时发布任务缺少有效发布时间');
-      const preparedVideo = await prepareScheduledVideoFile(queued).catch((error) => {
-        if (plan.canceled) return null;
-        throw error;
-      });
+      const detail = {
+        itemId: queued.itemId,
+        idempotencyKey: queued.idempotencyKey,
+        executionToken: queued.executionToken,
+        phone: queued.phone,
+        platform: queued.platform,
+        videoPath: queued.videoPath,
+        videoUrl: queued.videoUrl,
+        scheduledPublishAt: queued.scheduledPublishAt,
+      };
+      let preparedVideo;
+      try {
+        preparedVideo = await prepareScheduledVideoFile(queued);
+      } catch (error) {
+        if (!plan.canceled) {
+          const reason = error?.message || '未知下载错误';
+          failedResults.push({ ...detail, status: 'failed', success: false, attemptCount: 0, error: `视频预下载失败：${reason}` });
+          onPlanStatus?.(queued.itemId, 'failed');
+        }
+        if (preparingMatrixSchedules.get(plan.key) === plan) preparingMatrixSchedules.delete(plan.key);
+        continue;
+      }
       if (plan.canceled) continue;
+      const now = Date.now();
+      if (parsePublishAt(publishAt, now).expired) {
+        failedResults.push({ ...detail, status: 'expired', success: false, attemptCount: 0, error: '视频预下载完成时已错过发布时间' });
+        onPlanStatus?.(queued.itemId, 'failed');
+        if (preparingMatrixSchedules.get(plan.key) === plan) preparingMatrixSchedules.delete(plan.key);
+        continue;
+      }
 
       const scheduledRecord = createScheduledRecord({
         ...queued.publishData,
@@ -1346,26 +1373,16 @@ async function prepareMatrixScheduledItems(queue, taskId, onScheduled) {
         sourceVideoUrl: preparedVideo.remoteUrl,
         downloadHeaders: preparedVideo.downloadHeaders,
         downloadExpiresAt: preparedVideo.downloadExpiresAt,
-      }, publishAt);
+      }, publishAt, now);
       const saved = changeData({ type: 'add', fileName: 'pushData', item: scheduledRecord });
       if (saved?.success !== true) throw new Error('客户端未能保存定时发布计划');
       plan.saved = true;
       schedulePublishRecord(scheduledRecord);
-      onScheduled?.(queued.itemId);
-      scheduledResults.push({
-        itemId: queued.itemId,
-        idempotencyKey: queued.idempotencyKey,
-        executionToken: queued.executionToken,
-        phone: queued.phone,
-        platform: queued.platform,
-        videoPath: queued.videoPath,
-        videoUrl: queued.videoUrl,
-        status: 'scheduled',
-        scheduledPublishAt: queued.scheduledPublishAt,
-      });
+      onPlanStatus?.(queued.itemId, 'scheduled');
+      scheduledResults.push({ ...detail, status: 'scheduled' });
     }
     const canceledIds = new Set(plans.filter((plan) => plan.canceled).map((plan) => plan.queued.itemId));
-    return scheduledResults.filter((item) => !canceledIds.has(item.itemId));
+    return { scheduledResults: scheduledResults.filter((item) => !canceledIds.has(item.itemId)), failedResults };
   } finally {
     for (const plan of plans) {
       if (preparingMatrixSchedules.get(plan.key) === plan) preparingMatrixSchedules.delete(plan.key);
@@ -1383,8 +1400,8 @@ async function deferMixedImmediatePublishItems(publishQueue, taskId, nowMs = Dat
       immediateQueue.push(queued);
     }
   }
-  const scheduledResults = await prepareMatrixScheduledItems(scheduledQueue, taskId);
-  return { immediateQueue, scheduledResults };
+  const prepared = await prepareMatrixScheduledItems(scheduledQueue, taskId);
+  return { immediateQueue, ...prepared };
 }
 
 export async function handlePublishVideo(taskData, wsClient, { deferFailure = false } = {}) {
@@ -1935,10 +1952,10 @@ export async function handlePublishVideos(taskData, wsClient) {
   }
 
   if (scheduleMode === 'scheduled') {
-    let scheduledResults;
+    let prepared;
     try {
-      scheduledResults = await prepareMatrixScheduledItems(publishQueue, taskId, (itemId) => {
-        wsClient.updatePublishTaskItem?.(taskId, itemId, 'scheduled');
+      prepared = await prepareMatrixScheduledItems(publishQueue, taskId, (itemId, status) => {
+        wsClient.updatePublishTaskItem?.(taskId, itemId, status);
       });
     } catch (error) {
       await cancelScheduledPublishRecords(taskId).catch((cleanupError) => {
@@ -1946,18 +1963,20 @@ export async function handlePublishVideos(taskData, wsClient) {
       });
       throw error;
     }
-    if (scheduledResults.length === 0) return { status: 'canceled', executionToken: cleanText(data.executionToken) };
-    wsClient.sendProgress(taskId, 100, `已写入 ${scheduledResults.length} 条定时发布计划`);
+    const { scheduledResults, failedResults } = prepared;
+    if (scheduledResults.length === 0 && failedResults.length === 0) return { status: 'canceled', executionToken: cleanText(data.executionToken) };
+    const message = `已写入 ${scheduledResults.length} 条定时发布计划${failedResults.length ? `，未能安排 ${failedResults.length} 条` : ''}`;
+    wsClient.sendProgress(taskId, 100, message);
     return {
-      success: true,
+      success: scheduledResults.length > 0,
       action: 'publish_videos',
-      status: 'scheduled',
+      status: scheduledResults.length > 0 ? 'scheduled' : 'failed',
       total,
       successCount: 0,
-      failCount: 0,
+      failCount: failedResults.length,
       executionToken: cleanText(data.executionToken),
-      results: scheduledResults,
-      message: `已写入 ${scheduledResults.length} 条定时发布计划`,
+      results: [...scheduledResults, ...failedResults],
+      message,
     };
   }
 
@@ -1965,7 +1984,7 @@ export async function handlePublishVideos(taskData, wsClient) {
   try {
     mixedImmediateSchedule = isMixedImmediatePublish
       ? await deferMixedImmediatePublishItems(publishQueue, taskId)
-      : { immediateQueue: publishQueue, scheduledResults: [] };
+      : { immediateQueue: publishQueue, scheduledResults: [], failedResults: [] };
   } catch (error) {
     await cancelScheduledPublishRecords(taskId).catch((cleanupError) => {
       console.warn('[WebSocket] 清理失败的分散发布计划失败:', cleanupError?.message || cleanupError);
@@ -1973,13 +1992,19 @@ export async function handlePublishVideos(taskData, wsClient) {
     throw error;
   }
   const immediatePublishQueue = mixedImmediateSchedule.immediateQueue;
-  const scheduledResults = mixedImmediateSchedule.scheduledResults;
-  if (isMixedImmediatePublish && immediatePublishQueue.length === 0 && scheduledResults.length === 0) {
+  const { scheduledResults, failedResults } = mixedImmediateSchedule;
+  if (isMixedImmediatePublish && immediatePublishQueue.length === 0 && scheduledResults.length === 0 && failedResults.length === 0) {
     return { status: 'canceled', executionToken: cleanText(data.executionToken) };
   }
 
   for (const item of scheduledResults) {
     wsClient.updatePublishTaskItem?.(taskId, item.itemId, 'scheduled');
+  }
+  for (const detail of failedResults) {
+    results.push(detail);
+    failCount += 1;
+    wsClient.updatePublishTaskItem?.(taskId, detail.itemId, 'failed');
+    sendBatchPublishItemResult(wsClient, taskId, { taskName, total, successCount, failCount, detail });
   }
 
   try {
@@ -2193,7 +2218,7 @@ export async function handlePublishVideos(taskData, wsClient) {
 
   wsClient.sendProgress(taskId, 100, `批量发布完成：成功 ${successCount}，失败 ${failCount}`);
 
-  const completed = successCount === immediatePublishQueue.length;
+  const completed = failCount === 0 && successCount === immediatePublishQueue.length;
   return {
     success: completed,
     action: 'publish_videos',
@@ -2374,10 +2399,15 @@ export async function handleCancelPublishScheduleItem({ data = {} }, wsClient) {
     matrixTaskId,
     scheduledPublishAt: plan.queued.scheduledPublishAt,
   } : undefined;
-  cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey, preparingRecord);
+  const receipt = { action: 'cancel_publish_schedule_item', matrixTaskId, itemId, idempotencyKey, actorUserId, proof };
+  try {
+    cancelScheduledPublishItem(matrixTaskId, itemId, idempotencyKey, preparingRecord);
+  } catch (error) {
+    return { ...receipt, success: false, error: error?.message || '取消发布失败，请刷新任务状态' };
+  }
   if (plan) plan.canceled = true;
   wsClient?.updatePublishTaskItem?.(matrixTaskId, itemId, 'canceled');
-  return { action: 'cancel_publish_schedule_item', success: true, matrixTaskId, itemId, idempotencyKey, actorUserId, proof };
+  return { ...receipt, success: true };
 }
 
 /**

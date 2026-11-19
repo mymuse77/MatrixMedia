@@ -531,7 +531,7 @@ class WebSocketClient {
     const key = JSON.stringify(snapshot);
     const type = this.taskTypeById.get(taskId) || snapshot.data?.action;
     const durable = type === 'publish_video' || type === 'publish_videos' ||
-      (type === 'cancel_publish_schedule_item' && snapshot.data?.success === true);
+      snapshot.data?.action === 'cancel_publish_schedule_item';
     const entry = { result: snapshot, durable, attempts: 0, nextAttemptAt: 0 };
     this.resultOutbox.set(key, entry);
     const persisted = entry.durable ? this.persistResultOutbox() : false;
