@@ -40,7 +40,14 @@ export function findDyDomesticTab(keyword) {
   const tabGroups = [...control.parentElement.querySelectorAll("[role='tablist'], [class*='tab-']")].filter(visible);
   const tab = tabGroups.flatMap((group) => [...group.querySelectorAll("*")])
     .find((node) => visible(node) && String(node.textContent || "").trim() === "国内");
-  if (!tab) return { ok: false, reason: "domestic-tab-missing" };
+  if (!tab) {
+    const list = [...control.parentElement.querySelectorAll("[role='listbox']")].find(visible);
+    return {
+      ok: false,
+      reason: "domestic-tab-missing",
+      resultsReady: !!list && list.getAttribute("aria-busy") !== "true",
+    };
+  }
   const rect = tab.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
   const y = rect.top + rect.height / 2;
@@ -52,6 +59,7 @@ export function findDyDomesticTab(keyword) {
 export async function selectDyDomesticTab(page, keyword, { timeoutMs = 15_000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let reason = "domestic-tab-missing";
+  let resultsReadySince = null;
   while (Date.now() < deadline) {
     const tab = await page.evaluate(findDyDomesticTab, keyword);
     if (tab.ok) {
@@ -60,7 +68,13 @@ export async function selectDyDomesticTab(page, keyword, { timeoutMs = 15_000 } 
       return;
     }
     reason = tab.reason;
-    await page.waitForTimeout(300);
+    if (tab.resultsReady) {
+      resultsReadySince ??= Date.now();
+      if (Date.now() - resultsReadySince >= DOMESTIC_TAB_WAIT_MS) return;
+    } else {
+      resultsReadySince = null;
+    }
+    await page.waitForTimeout(RESULTS_POLL_MS);
   }
   throw new Error(`未找到抖音地点的国内选项：${reason}`);
 }

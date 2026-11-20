@@ -229,9 +229,37 @@ async function main() {
         assert.deepStrictEqual(state.clicks, ["国内", "古隆中"]);
       });
     }],
-    ["找不到国内选项时不选择本地结果", async () => {
+    ["没有国内选项时等待列表就绪，再按名称和区域选地点", async () => {
+      const state = fixture(["古隆中", "古隆中"], { location: "古隆中", region: "湖北省襄阳市襄城区" });
+      state.tabs.hidden = true;
+      state.list.setAttribute("aria-busy", "true");
+      state.rows[0].querySelector("[class*='address-']").text = "湖北省武汉市洪山区";
+      state.onWait = (now) => {
+        if (now >= 900) state.list.removeAttribute("aria-busy");
+      };
+      await withPage(state, () => {
+        assert.strictEqual(state.lastClickedOption, state.rows[1]);
+        state.accept();
+      }, async (page) => {
+        await selectDyDomesticTab(page, state.keyword);
+        assert.ok(Date.now() >= 3_900, "应等待地点列表加载，并留出国内选项出现的时间");
+        assert.strictEqual((await pickBestDyLocation(page, state.search)).selected, true);
+        assert.deepStrictEqual(state.clicks, ["古隆中"]);
+      });
+    }],
+    ["国内选项延迟出现时仍优先切换", async () => {
+      const state = fixture();
+      state.tabs.hidden = true;
+      state.onWait = (now) => { if (now >= 1_500) state.tabs.hidden = false; };
+      await withPage(state, () => {}, async (page) => {
+        await selectDyDomesticTab(page, state.keyword);
+        assert.deepStrictEqual(state.clicks, ["国内"]);
+      });
+    }],
+    ["国内选项和结果列表都没有出现时保留错误", async () => {
       const state = fixture();
       state.tabs.children = [state.city];
+      state.list.hidden = true;
       await withPage(state, () => { throw new Error("不能点击地点"); }, async (page) => {
         await assert.rejects(selectDyDomesticTab(page, state.keyword, { timeoutMs: 500 }), /domestic-tab-missing/);
         assert.deepStrictEqual(state.clicks, []);
