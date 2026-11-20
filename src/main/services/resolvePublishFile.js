@@ -225,7 +225,7 @@ export async function resolvePublishFile(file, options = {}) {
   const downloadPromise = (async () => {
     safeUnlink(partPath);
 
-    const response = await axios({
+    const requestConfig = {
       method: "GET",
       url: raw,
       headers,
@@ -241,6 +241,13 @@ export async function resolvePublishFile(file, options = {}) {
         }
       },
       validateStatus: (status) => status >= 200 && status < 300,
+    };
+    const response = await axios(requestConfig).catch(async (error) => {
+      if (error?.response || error?.code !== "ECONNRESET") throw error;
+
+      console.warn("[resolvePublishFile] 下载连接被重置，1 秒后重试一次");
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      return axios(requestConfig);
     });
 
     await new Promise((resolve, reject) => {
