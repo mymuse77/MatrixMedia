@@ -52,6 +52,40 @@ export function inspectDyLocationPick({ selected }) {
   };
 }
 
+// 地区页签与地点列表位于同一浮层。只在当前地点控件所属范围内查找。
+export function findDomesticDyLocationTab() {
+  const input = document.querySelector("[data-mm-dy-location='1']");
+  const control = input?.closest(".semi-select");
+  const scope = control?.parentElement;
+  if (!scope) return null;
+  const visible = (node) => {
+    const style = window.getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+  };
+  const tab = [...scope.querySelectorAll("[role='tab'], button, div, span")]
+    .find((node) => visible(node) && String(node.textContent || "").trim() === "国内" &&
+      !node.querySelector("[role='listbox']"));
+  if (!tab) return null;
+  const rect = tab.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+export async function selectDomesticDyLocationTab(page, { timeoutMs = 10_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const tab = await page.evaluate(findDomesticDyLocationTab);
+    if (tab) {
+      await page.mouse.click(tab.x, tab.y);
+      // 等待切换引起的异步结果更新，避免立即读取切换前的列表。
+      await page.waitForTimeout(1500);
+      return;
+    }
+    await page.waitForTimeout(300);
+  }
+  throw new Error("未找到抖音地点浮层的国内页签");
+}
+
 async function clearEmptyDyLocationSearch(page) {
   try {
     const input = await page.$("[data-mm-dy-location='1']");

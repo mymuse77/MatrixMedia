@@ -720,6 +720,9 @@ async function main() {
             videoPath: secondVideoPath,
             scheduledPublishAt: nearScheduledAt,
             captionText: "Early scheduled caption",
+            location: "古隆中",
+            fullAddress: "湖北省襄阳市襄城区 隆中路461-1号",
+            district: "湖北省襄阳市襄城区",
           },
         ],
         captions: [],
@@ -729,6 +732,11 @@ async function main() {
   );
 
   assert.strictEqual(priorityScheduledResult.status, "scheduled");
+  const earlyLocation = scheduledPublishRecords.slice(priorityScheduledCountBefore)
+    .find((record) => record.matrixItemId === "scheduled-early-item").data;
+  assert.strictEqual(earlyLocation.location, "古隆中");
+  assert.strictEqual(earlyLocation.fullAddress, "湖北省襄阳市襄城区 隆中路461-1号");
+  assert.strictEqual(earlyLocation.district, "湖北省襄阳市襄城区");
   assert.deepStrictEqual(
     scheduledPublishRecords
       .slice(priorityScheduledCountBefore)

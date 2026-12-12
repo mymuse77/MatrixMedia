@@ -1046,6 +1046,8 @@ function createLocalPublishData({
   tags,
   coverPath,
   location,
+  fullAddress,
+  district,
   show,
   idempotencyKey,
   executionToken,
@@ -1072,6 +1074,8 @@ function createLocalPublishData({
       // dy.js 读 data.address；保留 location 别名便于排查
       address: location || '',
       location: location || '',
+      fullAddress: fullAddress || '',
+      district: district || '',
     },
     textOtherName: localRecordName,
     selectedFile: path.basename(videoPath),
@@ -1352,6 +1356,8 @@ export async function handlePublishVideo(taskData, wsClient) {
     tags,
     coverPath,
     location,
+    fullAddress,
+    district,
     progressRange,
     localPublishRecord,
     idempotencyKey,
@@ -1473,6 +1479,8 @@ export async function handlePublishVideo(taskData, wsClient) {
         tags,
         coverPath,
         location,
+        fullAddress,
+        district,
         show: data.show,
         idempotencyKey,
         executionToken,
@@ -1486,6 +1494,8 @@ export async function handlePublishVideo(taskData, wsClient) {
         ...(isPlainObject(publishData.data) ? publishData.data : {}),
         address: resolvedLocation,
         location: resolvedLocation,
+        fullAddress: cleanText(fullAddress) || cleanText(publishData?.data?.fullAddress),
+        district: cleanText(district) || cleanText(publishData?.data?.district),
       };
     }
 
@@ -1764,6 +1774,8 @@ export async function handlePublishVideos(taskData, wsClient) {
       description: publishText.description,
       tags: publishText.tags,
       location: cleanText(plannedItem?.location),
+      fullAddress: cleanText(plannedItem?.fullAddress),
+      district: cleanText(plannedItem?.district),
     });
 
     publishQueue.push({

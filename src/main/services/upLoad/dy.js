@@ -20,7 +20,7 @@ import {
 import { revealPublishVerificationWindow } from "../publishWindowPresentation.js";
 import { notifyVerificationRequired } from "../verificationNotifications";
 const {auditOperation} = require('../operationAudit');
-import { inspectDyLocationPick, pickFirstDyLocation } from "./dyLocationPicker.js";
+import { inspectDyLocationPick, pickFirstDyLocation, selectDomesticDyLocationTab } from "./dyLocationPicker.js";
 import { replaceDyDescription } from "./dyDescription.js";
 
 const DY_PREFLIGHT_TIMEOUT_MS = 60 * 1000;
@@ -187,7 +187,9 @@ async function selectDyLocation(
   { pickTimeoutMs = DY_LOCATION_PICK_TIMEOUT_MS } = {},
 ) {
   const location = String(
-    data?.data?.address ||
+    data?.data?.fullAddress ||
+      data?.fullAddress ||
+      data?.data?.address ||
       data?.data?.location ||
       data?.address ||
       data?.location ||
@@ -903,6 +905,7 @@ async function selectDyLocation(
   console.log("[dy] 已输入地理位置，等待候选项:", location);
   await page.waitForTimeout(700);
 
+  await selectDomesticDyLocationTab(page);
   return pickFirstDyLocation(page, location, {
     timeoutMs: Math.min(WAIT_SELECTOR_APPEAR_MS, pickTimeoutMs),
   });

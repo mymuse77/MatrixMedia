@@ -5,7 +5,7 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { inspectDyLocationPick, pickFirstDyLocation } = require("../src/main/services/upLoad/dyLocationPicker.js");
+const { inspectDyLocationPick, pickFirstDyLocation, selectDomesticDyLocationTab } = require("../src/main/services/upLoad/dyLocationPicker.js");
 
 // 浏览器回调使用可控的 DOM 和时钟执行，覆盖选项顺序及点击后的真实状态转换。
 class Element {
@@ -157,6 +157,21 @@ function loadRetry(page, state, selectOverride) {
 
 async function main() {
   const tests = [
+    ["切换国内后才选择首条地点", async () => {
+      const state = fixture(["国内首条"]);
+      const tabs = state.city.parentElement;
+      const domestic = new Element("div", { role: "tab" }, "国内", 132, 26);
+      tabs.append(domestic);
+      let clicks = 0;
+      await withPage(state, () => {
+        clicks += 1;
+        if (clicks === 2) state.accept({ selected: "国内首条" });
+      }, async (page) => {
+        await selectDomesticDyLocationTab(page);
+        assert.strictEqual((await pickFirstDyLocation(page, state.keyword)).label, "国内首条");
+        assert.strictEqual(clicks, 2);
+      });
+    }],
     ["第一条无需包含完整关键词，第二条完全匹配也不能抢先", async () => {
       const state = fixture(["襄阳康明斯", "东风康明斯发动机有限公司"]);
       await withPage(state, () => { state.accept(); }, async (page) => {
