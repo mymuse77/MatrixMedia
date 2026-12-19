@@ -471,7 +471,8 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
     PUBLISH_TASK_TIMEOUT_MS,
   );
   const rawLogStage = createPublishStageLogger(data);
-  const isDyPublish = data.pt === "抖音" && !data.mmPreflightOnly;
+  const isManagedPublish =
+    (data.pt === "抖音" || data.pt === "视频号") && !data.mmPreflightOnly;
   const abortController = new AbortController();
   let watchdog = null;
   let terminating = false;
@@ -573,7 +574,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
       try {
         let submissionTrace;
         try { submissionTrace = submissionTraceProvider?.(); } catch (_) { /* 诊断不能影响终止流程 */ }
-        if (submissionTrace) console.info('[dy] 发布提交诊断:', JSON.stringify(submissionTrace));
+        if (submissionTrace) console.info(`[${data.pt || "publish"}] 发布提交诊断:`, JSON.stringify(submissionTrace));
         diagnostic = await Promise.race([
           capturePublishFailureDiagnostics({
             page: activePage, data, stage: currentStage, error: new Error(message),
@@ -610,8 +611,8 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
     const minutes = Number((publishTimeoutMs / 60000).toFixed(1));
     const submitted = timing?.submitted === true;
     const message = submitted
-      ? "抖音已尝试提交发布，但未收到最终结果，请到作品管理核验，勿重复发布"
-      : isDyPublish
+      ? `${data.pt || "平台"}已尝试提交发布，但未收到最终结果，请到作品管理核验，勿重复发布`
+      : isManagedPublish
         ? `单账号发布超时（${timing?.kind === "total" ? "达到执行上限" : `${minutes} 分钟无进展`}），停留阶段：${currentStage}`
         : `单账号发布超时（已超过 ${minutes} 分钟），停留阶段：${currentStage}`;
     console.error(`[publish-timeout] ${data.pt || "未知平台"} ${data.phone || data.partition || ""}: ${message}`, timing || "");
@@ -623,7 +624,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
       confirmationUnknown: submitted,
     });
   };
-  if (isDyPublish) {
+  if (isManagedPublish) {
     watchdog = createPublishWatchdog({
       idleMs: publishTimeoutMs,
       maxMs: Math.min(UPLOAD_WINDOW_AUTO_CLOSE_MS, WAIT_UPLOAD_PROCESSING_MS + publishTimeoutMs),
@@ -971,7 +972,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
           taskId: data.taskId, itemId: data.matrixItemId || data.itemId, platform: data.pt,
           stage: currentStage, submitted: publishSubmitted, error: error?.stack || String(error) });
       });
-      if (data.pt === "抖音") bindPublishPageSignal(page, abortController.signal);
+      if (data.pt === "抖音" || data.pt === "视频号") bindPublishPageSignal(page, abortController.signal);
       if (finished || terminating) {
         closePublishWinProgrammatically(win);
         return;

@@ -11,7 +11,17 @@ import {
   WAIT_SELECTOR_APPEAR_MS,
   WAIT_UPLOAD_PROCESSING_MS,
   pollPageUntil,
+  throwIfPublishCanceled,
 } from "./uploadTimeouts.js";
+import { capturePublishFailureDiagnostics } from "./publishDiagnostics.js";
+import { revealPublishVerificationWindow } from "../publishWindowPresentation.js";
+import { clickSphPublish } from "./sphPublishSubmit.js";
+import {
+  inspectSphPublishConfirmation,
+  resolveSphPublishConfirmationTimeoutMs,
+  waitForSphPublishConfirmation,
+} from "./sphPublishConfirmation.js";
+import { observeSphSubmitRequests } from "./sphSubmitDiagnostics.js";
 
 const SEL_ORIGINAL_CHECKBOX =
   "wujie-app.wujie_iframe >>> .declare-original-checkbox .ant-checkbox-wrapper";
@@ -142,24 +152,13 @@ async function applySphCreativeStatement(page, value) {
   await page.waitForTimeout(400);
 }
 
-async function clickSphDraftButton(page) {
-  const draftBtn = await page.waitForSelector(
-    "wujie-app.wujie_iframe >>> .form-btns>div:first-child button",
-    { timeout: WAIT_SELECTOR_APPEAR_MS }
-  );
-  if (!draftBtn) throw new Error("未找到视频号保存草稿按钮");
-  await draftBtn.click({ delay: 200 });
-  await page.waitForTimeout(1000);
-}
-
-async function clickSphPublishButton(page) {
-  const publishBtn = await page.waitForSelector(
-    "wujie-app.wujie_iframe >>> .form-btns>div:last-child button",
-    { timeout: WAIT_SELECTOR_APPEAR_MS }
-  );
-  if (!publishBtn) throw new Error("未找到视频号发布按钮");
-  await publishBtn.click({ delay: 200 });
-  await page.waitForTimeout(1000);
+function revealSphVerificationWindow(window) {
+  try {
+    return revealPublishVerificationWindow(window);
+  } catch (error) {
+    console.warn("[sph] 显示视频号验证窗口失败:", error?.message || error);
+    return false;
+  }
 }
 
 async function waitSphUploadProcessing(page) {
@@ -175,20 +174,99 @@ async function waitSphUploadProcessing(page) {
     2000,
     "等待视频处理超时（未出现「删除」标签）"
   );
+  throwIfPublishCanceled(page);
   await page.waitForTimeout(2000);
 }
 
-async function fallbackLinkFailureToDraft(page, data, window, event, error) {
+async function submitAndConfirmSph(
+  page,
+  data,
+  window,
+  event,
+  task,
+  { isDraftMode, onBeforeSubmit, onSubmitTrace } = {},
+) {
+  let submitTrace = null;
+  const actionLabel = isDraftMode ? "保存草稿" : "发表";
+  try {
+    await clickSphPublish(page, isDraftMode, () => {
+      submitTrace = observeSphSubmitRequests(page);
+      onSubmitTrace?.(submitTrace);
+      task.setSubmissionTraceProvider?.(() => submitTrace.snapshot());
+      onBeforeSubmit?.();
+      task.markSubmitted?.();
+    });
+    console.log(`[sph] 已点击${actionLabel}，等待平台确认`);
+    const confirmationTimeoutMs = resolveSphPublishConfirmationTimeoutMs({
+      publishTimeoutMs: data.publishTimeoutMs,
+    });
+    console.log(
+      `[sph] ${actionLabel}确认最长等待 ${Math.round(confirmationTimeoutMs / 1000)} 秒`,
+    );
+    const confirmation = await waitForSphPublishConfirmation(page, {
+      isDraftMode,
+      publishTimeoutMs: data.publishTimeoutMs,
+      submitTrace,
+      onSnapshot: (snapshot, meta) => {
+        if (!snapshot) return;
+        task.setSnapshot?.(snapshot);
+        console.log(
+          `[sph] ${actionLabel}确认状态: ${snapshot.state}，已等待 ${Math.round(
+            meta.elapsedMs / 1000,
+          )} 秒，提示=${JSON.stringify(snapshot.messages || [])}，弹窗=${JSON.stringify(
+            snapshot.dialogs || [],
+          )}`,
+        );
+        if (snapshot.state !== "verification_required") return;
+
+        const windowShown = revealSphVerificationWindow(window);
+        const message = `视频号账号 ${data.phone || data.partition || ""} 需要完成安全验证，请在弹出的视频号窗口中处理`;
+        try {
+          event.reply("puppeteerFile-reply", {
+            ...data,
+            status: "verification_required",
+            code: "sph_verification_required",
+            message: windowShown
+              ? message
+              : `${message}（窗口显示失败，请手动打开视频号发布窗口）`,
+            verificationRequired: true,
+          });
+        } catch (error) {
+          console.warn("[sph] 推送验证状态失败:", error?.message || error);
+        }
+      },
+    });
+    return confirmation;
+  } finally {
+    submitTrace?.stop();
+  }
+}
+
+async function fallbackLinkFailureToDraft(
+  page,
+  data,
+  window,
+  event,
+  error,
+  task,
+  { onBeforeSubmit, onSubmitTrace } = {},
+) {
   const detail =
     (error && error.message) ||
     (typeof error === "string" ? error : String(error));
   try {
     // 链接在表单前半段填写；失败时仍需等待视频处理完成后才能可靠保存草稿。
     await waitSphUploadProcessing(page);
-    await clickSphDraftButton(page);
+    const confirmation = await submitAndConfirmSph(page, data, window, event, task, {
+      isDraftMode: true,
+      onBeforeSubmit,
+      onSubmitTrace,
+    });
+    console.log("✅ 视频号链接失败已确认保存草稿", JSON.stringify(confirmation));
     event.reply("puppeteerFile-done", {
       ...data,
       status: true,
+      publishConfirmed: true,
       outcome: "draft_saved",
       publishMode: "draft",
       publishToDraft: true,
@@ -201,35 +279,91 @@ async function fallbackLinkFailureToDraft(page, data, window, event, error) {
   } catch (draftError) {
     const draftDetail =
       (draftError && draftError.message) || String(draftError || "未知错误");
-    throw new Error(
-      `视频号链接添加失败：${detail}；保存草稿也失败：${draftDetail}`
+    const wrapped = new Error(
+      `视频号链接添加失败：${detail}；保存草稿也失败：${draftDetail}`,
     );
+    if (draftError?.confirmationUnknown) wrapped.confirmationUnknown = true;
+    if (draftError?.nonRetryable) wrapped.nonRetryable = true;
+    if (draftError?.sphPublishConfirmation) {
+      wrapped.sphPublishConfirmation = draftError.sphPublishConfirmation;
+    }
+    throw wrapped;
   }
 }
 
-export default async function (page, data, window, event, onFinish) {
+export default async function (page, data, window, event, _onFinish, task = {}) {
   const isDraftMode =
     data.publishMode === "draft" || data.publishToDraft === true;
+  let publishSubmitted = false;
+  let activeSubmitTrace = null;
+  const stage = (value, options) => task.setStage?.(value, options);
+
+  const reportFailure = async (failureStage, e) => {
+    if (task.signal?.aborted) return;
+    const confirmationUnknown = e?.confirmationUnknown === true || publishSubmitted;
+    const detail =
+      e?.verificationRequired === true
+        ? `视频号账号 ${data.phone || data.partition || ""} 验证未完成，请先核验平台作品，确认未发表后再重试`
+        : confirmationUnknown
+          ? e?.code === "publish_confirmation_failed" && e?.message
+            ? `${e.message}（请到视频号动态管理核验，勿重复发表）`
+            : "视频号已点击发表，但在确认窗口内未收到最终结果，请到视频号动态管理核验，勿重复发表"
+          : (e && e.message) || String(e);
+    console.error(`❌ 视频号${failureStage}:`, e);
+    const pageSnapshot =
+      e?.sphPageSnapshot ||
+      e?.sphPublishConfirmation ||
+      (await inspectSphPublishConfirmation(page, {
+        isDraftMode,
+        submitTrace: activeSubmitTrace,
+      }).catch(() => null));
+    const submissionTrace = activeSubmitTrace?.snapshot();
+    if (submissionTrace) {
+      console.info("[sph] 发布提交诊断:", JSON.stringify(submissionTrace));
+    }
+    const diagnostic = await capturePublishFailureDiagnostics({
+      page,
+      data,
+      stage: failureStage,
+      error: e,
+      pageSnapshot,
+      submissionTrace,
+      fullPage: e?.code === "publish_confirmation_timeout",
+    });
+    event.reply("puppeteerFile-done", {
+      ...data,
+      status: false,
+      message: detail.length > 400 ? `${detail.slice(0, 400)}…` : detail || "上传失败",
+      diagnostic,
+      nonRetryable: e?.nonRetryable === true || publishSubmitted,
+      verificationRequired: e?.verificationRequired === true,
+      confirmationUnknown,
+      confirmationWaitedMs: e?.waitedMs || 0,
+    });
+  };
 
   console.log(data);
   await page.waitForTimeout(1000 * 5);
   try {
+    stage("等待视频上传控件");
     const sel = 'wujie-app.wujie_iframe >>> input[type="file"]';
 
     const uploadInput = await page.waitForSelector(sel, {
       timeout: WAIT_SELECTOR_APPEAR_MS,
     });
     if (!uploadInput) throw new Error("上传 input 不存在");
+    stage("选择视频文件");
     await uploadInput.uploadFile(path.resolve(data.filePath));
     await uploadInput.evaluate((el) => {
       el.dispatchEvent(new Event("change", { bubbles: true }));
     });
   } catch (err) {
-    console.error("❌ 文件上传失败:", err);
-    throw new Error(`视频号文件上传失败：${err?.message || err}`);
+    await reportFailure("文件上传失败", new Error(`视频号文件上传失败：${err?.message || err}`));
+    return;
   }
 
   try {
+    stage("填写标题和描述");
     const titleInput = await page.waitForSelector(
       "wujie-app.wujie_iframe >>> .post-desc-box .input-editor",
       { timeout: WAIT_SELECTOR_APPEAR_MS }
@@ -251,13 +385,17 @@ export default async function (page, data, window, event, onFinish) {
       console.log("视频号短标题未填写，跳过");
     }
   } catch (err) {
-    console.error("❌ 输入失败:", err);
-    throw new Error(`视频号填写发布内容失败：${err?.message || err}`);
+    await reportFailure(
+      "填写发布内容失败",
+      new Error(`视频号填写发布内容失败：${err?.message || err}`),
+    );
+    return;
   }
 
   try {
     const link = resolveVideoLinkOption("视频号", data.publishOptions);
     if (link && link.enabled === true) {
+      stage("添加视频链接");
       try {
         const selectedLink = await attachSphVideoLink(page, link);
         console.log(
@@ -272,12 +410,22 @@ export default async function (page, data, window, event, onFinish) {
           data,
           window,
           event,
-          linkError
+          linkError,
+          task,
+          {
+            onBeforeSubmit: () => {
+              publishSubmitted = true;
+            },
+            onSubmitTrace: (trace) => {
+              activeSubmitTrace = trace;
+            },
+          },
         );
         if (handled) return;
       }
     }
 
+    stage("设置视频标注和原创声明");
     try {
       await applySphCreativeStatement(
         page,
@@ -291,35 +439,34 @@ export default async function (page, data, window, event, onFinish) {
     }
 
     await tryDeclareOriginal(page);
+    stage("等待视频上传和预览");
     await waitSphUploadProcessing(page);
+    stage("设置地理位置");
     await applySphLocation(page, data);
 
-    // 所有表单项（包括商品）完成后，草稿和发布只能二选一执行。
-    if (isDraftMode) await clickSphDraftButton(page);
-    else await clickSphPublishButton(page);
+    // 所有表单项（包括商品、位置）完成后，校验按钮可用态再提交并等待平台确认。
+    stage("定位发布按钮");
+    const confirmation = await submitAndConfirmSph(page, data, window, event, task, {
+      isDraftMode,
+      onBeforeSubmit: () => {
+        publishSubmitted = true;
+      },
+      onSubmitTrace: (trace) => {
+        activeSubmitTrace = trace;
+      },
+    });
     console.log(
-      isDraftMode ? "✅ 视频号视频已保存草稿" : "✅ 视频号视频上传成功"
+      isDraftMode ? "✅ 视频号已确认保存草稿成功" : "✅ 视频号已确认视频发表成功",
+      JSON.stringify(confirmation),
     );
-    setTimeout(() => {
-      event.reply("puppeteerFile-done", {
-        ...data,
-        status: true,
-        message: isDraftMode ? "保存草稿成功" : "上传成功",
-      });
-      maybeClosePublishWindow(data, window);
-    }, 5000);
-  } catch (err) {
-    const detail =
-      (err && err.message) || (typeof err === "string" ? err : String(err));
-    console.error("❌ 视频号发布失败:", err);
     event.reply("puppeteerFile-done", {
       ...data,
-      status: false,
-      message:
-        detail && detail.length > 400
-          ? `${detail.slice(0, 400)}…`
-          : detail || "上传失败",
+      status: true,
+      publishConfirmed: true,
+      message: isDraftMode ? "保存草稿成功" : "发布成功",
     });
     maybeClosePublishWindow(data, window);
+  } catch (err) {
+    await reportFailure("发布失败", err);
   }
 }

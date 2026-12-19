@@ -1714,7 +1714,7 @@ export async function handlePublishVideo(taskData, wsClient, { deferFailure = fa
             } else if (status === 'verification_required') {
               const verificationMessage =
                 message ||
-                `抖音账号 ${publishData?.phone || partition || ''} 需要接收短信验证码，请在弹出的抖音窗口中完成验证`;
+                `${platform || publishData?.pt || '平台'}账号 ${publishData?.phone || partition || ''} 需要完成安全验证，请在弹出的窗口中处理`;
               sendScopedProgress(wsClient, taskId, 90, verificationMessage, progressRange);
               void updateLocalPublishRecord(
                 publishData,
