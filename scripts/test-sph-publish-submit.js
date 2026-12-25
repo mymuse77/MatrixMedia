@@ -77,7 +77,23 @@ async function main() {
     inspectSphPublishButtonState,
     inspectSphPublishButtonHitTest,
     clickSphPublish,
+    resolveSphPublishButtonTimeoutMs,
   } = await loadModule();
+
+  assert.strictEqual(resolveSphPublishButtonTimeoutMs(180000), 150000, "须早于看门狗到期");
+  assert.strictEqual(resolveSphPublishButtonTimeoutMs(undefined), 300000);
+
+  // 0. 只剩「发表」按钮时，草稿模式不得按位置误选；发表模式允许文案带后缀
+  withFakeDom({ buttons: [makeButton({ text: "发表", cls: "weui-desktop-btn" })] }, () => {
+    assert.strictEqual(inspectSphPublishButtonState({ isDraftMode: true }).found, false);
+    assert.strictEqual(inspectSphPublishButtonHitTest({ isDraftMode: true }).unobstructed, false);
+  });
+  withFakeDom({ buttons: [makeButton({ text: "手机预览", cls: "weui-desktop-btn" })] }, () => {
+    assert.strictEqual(inspectSphPublishButtonState({ isDraftMode: false }).found, false);
+  });
+  withFakeDom({ buttons: [makeButton({ text: "发表视频", cls: "weui-desktop-btn" })] }, () => {
+    assert.strictEqual(inspectSphPublishButtonState({ isDraftMode: false }).ready, true);
+  });
 
   // 1. 识别 weui-desktop-btn_disabled 和 weui-desktop-btn_loading 为不可点（即使原生 disabled=false）
   withFakeDom(
@@ -175,7 +191,7 @@ async function main() {
         },
         { timeoutMs: 200, pollIntervalMs: 5, obstructionTimeoutMs: 15 },
       ),
-    (error) => error.code === "sph_publish_obstructed" && error.nonRetryable === true,
+    (error) => error.code === "sph_publish_obstructed" && error.nonRetryable !== true,
   );
   assert.strictEqual(submittedOnObstruction, false, "按钮被遮挡不得标记已提交");
 

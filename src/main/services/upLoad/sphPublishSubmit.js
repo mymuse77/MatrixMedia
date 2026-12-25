@@ -7,7 +7,15 @@ import {
 } from "./uploadTimeouts.js";
 
 const SPH_PUBLISH_OBSTRUCTION_TIMEOUT_MS = 10 * 1000;
-const SPH_VALIDATION_FAIL_TIMEOUT_MS = 3 * 1000;
+const SPH_VALIDATION_FAIL_TIMEOUT_MS = 10 * 1000;
+
+/** 必须早于看门狗到期，否则按钮不可用的具体原因来不及上报。 */
+export function resolveSphPublishButtonTimeoutMs(publishTimeoutMs) {
+  const total = Number(publishTimeoutMs);
+  if (!Number.isFinite(total) || total <= 0) return WAIT_SELECTOR_APPEAR_MS;
+  const safetyMargin = Math.min(30 * 1000, Math.floor(total * 0.25));
+  return Math.max(1, Math.min(WAIT_SELECTOR_APPEAR_MS, total - safetyMargin));
+}
 
 export function inspectSphPublishButtonState({ isDraftMode = false } = {}) {
   const norm = (value) => String(value || "").replace(/\s+/g, " ").trim();
@@ -54,13 +62,12 @@ export function inspectSphPublishButtonState({ isDraftMode = false } = {}) {
 
   const expectedText = isDraftMode ? "保存草稿" : "发表";
   const formButtons = [...shadow.querySelectorAll(".form-btns button")];
-  let button =
+  // 只按文案定位，不按位置猜测：按钮数量变化时，位置兜底可能点到相反的操作。
+  const button =
     formButtons.find((el) => norm(el.innerText || el.textContent) === expectedText) ||
-    shadow.querySelector(
-      isDraftMode
-        ? ".form-btns>div:first-child button"
-        : ".form-btns>div:last-child button",
-    );
+    (isDraftMode
+      ? null
+      : formButtons.find((el) => norm(el.innerText || el.textContent).startsWith(expectedText)));
 
   const ignoredTips = new Set([
     "删除",
@@ -71,18 +78,20 @@ export function inspectSphPublishButtonState({ isDraftMode = false } = {}) {
     "3:4",
     "4:3",
   ]);
-  const validationMessages = [
-    ...new Set(
-      [
-        ...shadow.querySelectorAll(
-          '.error-title, .weui-desktop-form__tips, [class*="error-tip"], [class*="form-error"]',
-        ),
-      ]
-        .filter(isVisible)
-        .map((el) => norm(el.innerText || el.textContent).slice(0, 200))
-        .filter((text) => text && !ignoredTips.has(text)),
-    ),
-  ].slice(0, 10);
+  const collectTexts = (selector) =>
+    [
+      ...new Set(
+        [...shadow.querySelectorAll(selector)]
+          .filter(isVisible)
+          .map((el) => norm(el.innerText || el.textContent).slice(0, 200))
+          .filter((text) => text && !ignoredTips.has(text)),
+      ),
+    ].slice(0, 10);
+  const validationMessages = collectTexts(
+    '.error-title, [class*="error-tip"], [class*="form-error"]',
+  );
+  // 表单说明文字平时也会显示，只用于诊断，不能据此判定校验失败。
+  const hints = collectTexts(".weui-desktop-form__tips");
 
   if (!button) {
     return {
@@ -93,6 +102,7 @@ export function inspectSphPublishButtonState({ isDraftMode = false } = {}) {
       unobstructed: false,
       blocker: { reason: `未找到视频号「${expectedText}」按钮` },
       validationMessages,
+      hints,
       button: null,
     };
   }
@@ -111,6 +121,7 @@ export function inspectSphPublishButtonState({ isDraftMode = false } = {}) {
     loading,
     visible,
     validationMessages,
+    hints,
     button: {
       text: norm(button.innerText || button.textContent),
       cls: className.slice(0, 160),
@@ -159,11 +170,9 @@ export function inspectSphPublishButtonHitTest({ isDraftMode = false } = {}) {
   const formButtons = [...shadow.querySelectorAll(".form-btns button")];
   const button =
     formButtons.find((el) => norm(el.innerText || el.textContent) === expectedText) ||
-    shadow.querySelector(
-      isDraftMode
-        ? ".form-btns>div:first-child button"
-        : ".form-btns>div:last-child button",
-    );
+    (isDraftMode
+      ? null
+      : formButtons.find((el) => norm(el.innerText || el.textContent).startsWith(expectedText)));
   if (!button) {
     return { unobstructed: false, blocker: { reason: `未找到视频号「${expectedText}」按钮` } };
   }
@@ -234,6 +243,7 @@ export async function clickSphPublish(
     pollIntervalMs = 500,
     obstructionTimeoutMs = SPH_PUBLISH_OBSTRUCTION_TIMEOUT_MS,
     validationFailTimeoutMs = SPH_VALIDATION_FAIL_TIMEOUT_MS,
+    beforeClick,
   } = {},
 ) {
   const actionLabel = isDraftMode ? "保存草稿" : "发表";
@@ -273,8 +283,8 @@ export async function clickSphPublish(
         lastObstruction = hitTest?.blocker || null;
         if (Date.now() - obstructionStartedAt >= obstructionTimeoutMs) {
           const error = new Error(`视频号${actionLabel}按钮持续被遮挡，尚未提交`);
+          // 尚未点击，不存在重复发表风险，允许换新窗口重试。
           error.code = "sph_publish_obstructed";
-          error.nonRetryable = true;
           error.obstruction = {
             durationMs: Date.now() - obstructionStartedAt,
             blocker: lastObstruction,
@@ -302,9 +312,7 @@ export async function clickSphPublish(
       lastObstruction = null;
       obstructionLogged = false;
 
-      const fallbackSelector = isDraftMode
-        ? "wujie-app.wujie_iframe >>> .form-btns>div:first-child button"
-        : "wujie-app.wujie_iframe >>> .form-btns>div:last-child button";
+      const buttonText = state.button?.text || actionLabel;
       let buttonHandle = null;
       if (typeof page.$$ === "function") {
         const candidates = await page.$$("wujie-app.wujie_iframe >>> .form-btns button");
@@ -312,15 +320,17 @@ export async function clickSphPublish(
           const text = await candidate
             .evaluate((el) => String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim())
             .catch(() => "");
-          if (text === actionLabel) {
+          if (text === buttonText) {
             buttonHandle = candidate;
             break;
           }
         }
       }
-      if (!buttonHandle && typeof page.$ === "function") {
-        buttonHandle = await page.$(fallbackSelector);
+      if (!buttonHandle && !hitTest.clickPoint) {
+        await waitForPublishPoll(page, pollIntervalMs);
+        continue;
       }
+      await beforeClick?.();
       const recheck = await page.evaluate(inspectSphPublishButtonState, { isDraftMode });
       if (!recheck?.ready) {
         await waitForPublishPoll(page, pollIntervalMs);
@@ -331,21 +341,18 @@ export async function clickSphPublish(
       beforeSubmit?.();
       if (buttonHandle) {
         await buttonHandle.click({ delay: 200 });
-      } else if (hitTest.clickPoint) {
-        await page.mouse.click(hitTest.clickPoint.x, hitTest.clickPoint.y, { delay: 200 });
       } else {
-        throw new Error(`未获取到视频号${actionLabel}按钮句柄`);
+        await page.mouse.click(hitTest.clickPoint.x, hitTest.clickPoint.y, { delay: 200 });
       }
-      console.log(`[sph] 已点击${actionLabel}按钮 (${recheck.button?.cls || fallbackSelector})`);
+      console.log(`[sph] 已点击${actionLabel}按钮 (${recheck.button?.cls || buttonText})`);
       return;
     }
 
     await waitForPublishPoll(page, pollIntervalMs);
   }
 
-  const validationHint = lastState?.validationMessages?.length
-    ? `（页面校验提示：${lastState.validationMessages.join("；")}）`
-    : "";
+  const pageHints = [...(lastState?.validationMessages || []), ...(lastState?.hints || [])];
+  const validationHint = pageHints.length ? `（页面提示：${pageHints.join("；")}）` : "";
   const error = new Error(`视频号${actionLabel}按钮尚未可用${validationHint}`);
   error.code = "sph_publish_button_not_ready";
   error.sphPageSnapshot = lastState;

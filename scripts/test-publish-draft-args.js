@@ -111,7 +111,7 @@ assert.deepStrictEqual(r6.value.publishOptions.link, {
   inputKind: "entity_id",
   value: "10000591263144",
   selectionMode: "product_id",
-  failurePolicy: "save_draft",
+  failurePolicy: "fail",
 });
 
 // 7) 视频号商品缺少编号时报参数错误

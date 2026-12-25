@@ -647,7 +647,7 @@ async function doUpload(data, transport, queueDone, runtimeTask) {
     uploadProgress(progress) {
       if (finished || terminating) return;
       watchdog?.progress();
-      console.log(`[publish-timing] ${data.phone || data.partition} 上传进度: ${progress}%`);
+      console.log(`[publish-timing] ${data.phone || data.partition} 上传进度: ${typeof progress === "number" ? `${progress}%` : progress}`);
     },
     markSubmitted() {
       if (finished || terminating) return;

@@ -157,7 +157,7 @@
 
 - 参数错误：HTTP `400`
 - 单平台发布失败（如未登录）：HTTP `200`，但 `success: false`、`exitCode: 3`
-- 视频号链接添加失败但草稿保存成功：HTTP `200`，`success: false`、`status: needs_attention`、`exitCode: 4`
+- 视频号链接添加失败：自动重试后仍失败则按发布失败返回，视频不会发表，也不再转存草稿
 - 多平台：HTTP 只表示任务是否提交成功，最终结果请查询发布记录
 - 服务已配置 CORS，浏览器或本机脚本均可调用
 

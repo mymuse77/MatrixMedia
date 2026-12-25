@@ -39,6 +39,12 @@ export function extractSphApiError(payload) {
   if (!payload || typeof payload !== "object") {
     return { parsed: false, errCode: null, errMsg: "" };
   }
+  // 外层成功但内层 baseResp 报错时，以内层业务错误为准。
+  const nested = payload.data?.baseResp ?? payload.baseResp;
+  if (nested && typeof nested === "object") {
+    const inner = extractSphApiError({ ...nested, data: undefined, baseResp: undefined });
+    if (inner.errCode !== null && inner.errCode !== 0) return inner;
+  }
   const rawCode = payload.errCode ?? payload.errcode ?? payload.ret ?? payload.code;
   const errCode = Number.isFinite(Number(rawCode)) && rawCode !== "" && rawCode !== null
     ? Number(rawCode)
@@ -132,10 +138,11 @@ export function observeSphSubmitRequests(page) {
     try {
       const event = requests.get(request);
       if (!event) return;
-      event.state = "failed";
       event.error =
         String(request.failure()?.errorText || "").match(/^net::ERR_[A-Z0-9_]+/)?.[0] ||
         "请求失败";
+      // 已收到响应后再中断（如发表后跳转页面），不能推翻平台已经给出的结果。
+      if (event.state !== "response") event.state = "failed";
     } catch (_) {
       /* 诊断不能影响发布 */
     }
@@ -187,10 +194,9 @@ export function observeSphSubmitRequests(page) {
           state = "pending";
         } else if (errCode !== null && errCode !== 0) {
           state = "failed";
-        } else if (httpStatus !== null && httpStatus >= 200 && httpStatus < 300) {
-          if (errCode === 0 || !event.bodyParsed) {
-            state = "succeeded";
-          }
+        } else if (errCode === 0) {
+          // 仅 HTTP 2xx 不能证明平台已接受；读不到业务码时继续等待其他信号。
+          state = "succeeded";
         }
       }
       return {

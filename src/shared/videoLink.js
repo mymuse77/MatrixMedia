@@ -167,7 +167,7 @@ export function buildVideoLinkOption(platform, type, value) {
       value: enabled ? checked.value : "",
       selectionMode:
         (typeCapability && typeCapability.selectionMode) || "direct_input",
-      failurePolicy: "save_draft",
+      failurePolicy: "fail",
     },
   };
 }
@@ -191,7 +191,7 @@ export function resolveVideoLinkOption(platform, publishOptions = {}) {
         link.selectionMode ||
         (typeCapability && typeCapability.selectionMode) ||
         "direct_input",
-      failurePolicy: link.failurePolicy || "save_draft",
+      failurePolicy: "fail",
     };
   }
   return buildVideoLinkOption(platform, VIDEO_LINK_TYPES.NONE, "").value;

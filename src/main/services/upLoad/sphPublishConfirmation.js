@@ -10,10 +10,11 @@ import {
 const SPH_PUBLISH_SUCCESS_PATTERNS = [
   "发表成功",
   "发布成功",
-  "已发表",
   "视频已发表",
   "已提交审核",
 ];
+// 过短的文案容易出现在说明文字里，只接受整句匹配。
+const SPH_PUBLISH_SUCCESS_EXACT = ["已发表"];
 const SPH_DRAFT_SUCCESS_PATTERNS = [
   "草稿保存成功",
   "保存草稿成功",
@@ -49,6 +50,8 @@ const SPH_VERIFICATION_PATTERNS = [
 const DEFAULT_CONFIRMATION_TIMEOUT_MS = 120 * 1000;
 const MAX_CONFIRMATION_TIMEOUT_MS = 180 * 1000;
 const MIN_CONFIRMATION_TIMEOUT_MS = 30 * 1000;
+const FAILURE_GRACE_MS = 3 * 1000;
+const IGNORED_CLICK_RECHECK_MS = 10 * 1000;
 
 function includesAny(text, patterns) {
   return patterns.some((pattern) => text.includes(pattern));
@@ -87,74 +90,71 @@ export function resolveSphPublishConfirmationTimeoutMs({
   return DEFAULT_CONFIRMATION_TIMEOUT_MS;
 }
 
+function withoutBaseline(values, baselineValues) {
+  const known = new Set(Array.isArray(baselineValues) ? baselineValues : []);
+  return (Array.isArray(values) ? values : []).filter((value) => !known.has(value));
+}
+
+function snapshotUrls(snapshot) {
+  return [
+    snapshot?.url,
+    ...(Array.isArray(snapshot?.iframeUrls) ? snapshot.iframeUrls : []),
+  ].filter(Boolean);
+}
+
+/**
+ * baseline 是点击前的页面快照：点击前就存在的提示、弹窗和列表页地址都不是本次提交的结果。
+ */
 export function classifySphPublishConfirmationSnapshot(
   snapshot = {},
-  { isDraftMode = false } = {},
+  { isDraftMode = false, baseline = null } = {},
 ) {
-  const messagesText = Array.isArray(snapshot.messages)
-    ? snapshot.messages.join(" ")
-    : "";
-  const dialogsText = Array.isArray(snapshot.dialogs)
-    ? snapshot.dialogs.join(" ")
-    : "";
-  const normalizedMessages = messagesText.replace(/\s+/g, "");
-  const normalizedDialogs = dialogsText.replace(/\s+/g, "");
-  const normalizedAlerts = `${normalizedMessages}${normalizedDialogs}`;
+  const compact = (value) => String(value || "").replace(/\s+/g, "");
+  const messages = withoutBaseline(snapshot.messages, baseline?.messages).map(compact);
+  const dialogs = withoutBaseline(snapshot.dialogs, baseline?.dialogs).map(compact);
+  const alerts = [...messages, ...dialogs].join("\n");
+  const messagesText = messages.join("\n");
   const submitOutcome = snapshot.submitOutcome || null;
+  const errCode = submitOutcome?.errCode ?? null;
+  const apiAccepted = submitOutcome?.state === "succeeded" && errCode === 0;
+  const apiFailed = submitOutcome?.state === "failed";
 
+  const urls = snapshotUrls(snapshot);
+  const baselineUrls = snapshotUrls(baseline);
   if (
-    submitOutcome?.state === "failed" ||
-    includesAny(normalizedAlerts, SPH_FAILURE_PATTERNS)
+    !isDraftMode &&
+    urls.some((url) => isSphPostListUrl(url) && !baselineUrls.includes(url))
   ) {
-    return "failed";
+    return "confirmed";
   }
 
-  const urls = [
-    snapshot.url,
-    ...(Array.isArray(snapshot.iframeUrls) ? snapshot.iframeUrls : []),
-  ].filter(Boolean);
+  // 接口可能先返回错误码再弹出扫码验证，此时应保留窗口等用户处理。
   if (
     urls.some((url) => isPlatformLoginUrl("视频号", url)) ||
-    includesAny(normalizedAlerts, SPH_VERIFICATION_PATTERNS)
+    includesAny(alerts, SPH_VERIFICATION_PATTERNS)
   ) {
     return "verification_required";
   }
+  if (includesAny(alerts, SPH_FAILURE_PATTERNS)) return "failed";
+  // 接口已明确接受时，页面上的引导或成功弹窗不影响结论。
+  if (apiAccepted) return "confirmed";
+  if (apiFailed && errCode !== null && errCode !== 0) return "failed";
 
-  if (isDraftMode) {
-    if (includesAny(normalizedMessages, SPH_DRAFT_SUCCESS_PATTERNS)) {
-      return "confirmed";
-    }
-    if (
-      submitOutcome?.state === "succeeded" &&
-      !snapshot.button?.loading &&
-      !normalizedDialogs
-    ) {
-      return "confirmed";
-    }
-    return "pending";
-  }
-
-  if (urls.some(isSphPostListUrl)) {
-    return "confirmed";
-  }
-  if (includesAny(normalizedMessages, SPH_PUBLISH_SUCCESS_PATTERNS)) {
-    return "confirmed";
-  }
+  const successPatterns = isDraftMode
+    ? SPH_DRAFT_SUCCESS_PATTERNS
+    : SPH_PUBLISH_SUCCESS_PATTERNS;
   if (
-    submitOutcome?.state === "succeeded" &&
-    submitOutcome.errCode === 0 &&
-    !snapshot.button?.loading &&
-    !normalizedDialogs
+    includesAny(messagesText, successPatterns) ||
+    (!isDraftMode && messages.some((text) => SPH_PUBLISH_SUCCESS_EXACT.includes(text)))
   ) {
     return "confirmed";
   }
-
-  return "pending";
+  return apiFailed ? "failed" : "pending";
 }
 
 export async function inspectSphPublishConfirmation(
   page,
-  { isDraftMode = false, submitTrace } = {},
+  { isDraftMode = false, submitTrace, baseline = null } = {},
 ) {
   const snapshot = await page.evaluate((draftMode) => {
     const norm = (value) => String(value || "").replace(/\s+/g, " ").trim();
@@ -211,7 +211,7 @@ export async function inspectSphPublishConfirmation(
           ...new Set(
             [
               ...shadow.querySelectorAll(
-                '.error-title, .weui-desktop-form__tips, [class*="error-tip"], [class*="form-error"]',
+                '.error-title, [class*="error-tip"], [class*="form-error"]',
               ),
             ]
               .filter(isVisible)
@@ -239,11 +239,11 @@ export async function inspectSphPublishConfirmation(
         [...shadow.querySelectorAll(".form-btns button")].find(
           (el) => norm(el.innerText || el.textContent) === expectedText,
         ) ||
-        shadow.querySelector(
-          draftMode
-            ? ".form-btns>div:first-child button"
-            : ".form-btns>div:last-child button",
-        );
+        (draftMode
+          ? null
+          : [...shadow.querySelectorAll(".form-btns button")].find((el) =>
+              norm(el.innerText || el.textContent).startsWith(expectedText),
+            ));
       if (target) {
         const cls = typeof target.className === "string" ? target.className : "";
         const classes = cls.split(/\s+/).filter(Boolean);
@@ -283,8 +283,49 @@ export async function inspectSphPublishConfirmation(
 
   return {
     ...fullSnapshot,
-    state: classifySphPublishConfirmationSnapshot(fullSnapshot, { isDraftMode }),
+    state: classifySphPublishConfirmationSnapshot(fullSnapshot, { isDraftMode, baseline }),
   };
+}
+
+function createSphFailureError(snapshot, isDraftMode, baseline) {
+  const outcome = snapshot.submitOutcome;
+  const apiReason =
+    outcome?.state !== "failed"
+      ? ""
+      : outcome.errMsg
+        ? `视频号接口返回失败（${outcome.errCode ?? outcome.httpStatus ?? ""}）：${outcome.errMsg}`
+        : `视频号接口返回异常（HTTP ${outcome.httpStatus ?? "error"}，errCode=${outcome.errCode ?? "unknown"}）`;
+  const pageReason = [
+    ...withoutBaseline(snapshot.messages, baseline?.messages),
+    ...withoutBaseline(snapshot.dialogs, baseline?.dialogs),
+  ].find((text) => includesAny(text.replace(/\s+/g, ""), SPH_FAILURE_PATTERNS));
+  const error = new Error(
+    apiReason || pageReason || (isDraftMode ? "视频号返回保存草稿失败" : "视频号返回发表失败"),
+  );
+  error.name = "SphPublishConfirmationError";
+  error.code = "publish_confirmation_failed";
+  // 页面或接口报错时仍保留防重复保护，等待核验，避免重复发表。
+  error.confirmationUnknown = true;
+  error.nonRetryable = true;
+  error.sphPublishConfirmation = snapshot;
+  return error;
+}
+
+/** 点击后页面是否有过任何反应；只要有一点迹象，就不能再次点击。 */
+function hasSubmitActivity(snapshot, baseline, submitTrace) {
+  const trace = submitTrace?.snapshot?.();
+  // 观察不到请求时无法排除已提交，按有反应处理。
+  if (!trace?.observing || trace.events.length > 0 || trace.dropped > 0) return true;
+  if (!snapshot || !baseline || !snapshot.button?.exists) return true;
+  if (snapshot.button.loading || snapshot.button.disabled) return true;
+  if (snapshot.submitOutcome?.seen) return true;
+  const baselineUrls = snapshotUrls(baseline);
+  return (
+    snapshotUrls(snapshot).some((url) => !baselineUrls.includes(url)) ||
+    ["messages", "dialogs", "validationMessages"].some(
+      (key) => withoutBaseline(snapshot[key], baseline[key]).length > 0,
+    )
+  );
 }
 
 export async function waitForSphPublishConfirmation(
@@ -294,18 +335,28 @@ export async function waitForSphPublishConfirmation(
     timeoutMs,
     publishTimeoutMs,
     intervalMs = 500,
+    failureGraceMs = FAILURE_GRACE_MS,
+    ignoredClickRecheckMs = IGNORED_CLICK_RECHECK_MS,
     submitTrace,
+    baseline = null,
     onSnapshot,
+    onClickIgnored,
   } = {},
 ) {
   const confirmationTimeoutMs = resolveSphPublishConfirmationTimeoutMs({
     timeoutMs,
     publishTimeoutMs,
   });
+  const graceMs = Math.min(failureGraceMs, Math.floor(confirmationTimeoutMs * 0.1));
   const startedAt = Date.now();
-  const deadline = startedAt + confirmationTimeoutMs;
+  let deadline = startedAt + confirmationTimeoutMs;
   let lastSnapshot = null;
   let lastState = "";
+  let failedSince = null;
+  let verificationSeen = false;
+  let verificationLeft = false;
+  let submitActivity = false;
+  let clickRechecked = false;
 
   while (Date.now() < deadline) {
     throwIfPublishCanceled(page);
@@ -313,6 +364,7 @@ export async function waitForSphPublishConfirmation(
       lastSnapshot = await inspectSphPublishConfirmation(page, {
         isDraftMode,
         submitTrace,
+        baseline,
       });
     } catch (error) {
       throwIfPublishCanceled(page);
@@ -321,8 +373,9 @@ export async function waitForSphPublishConfirmation(
     }
     throwIfPublishCanceled(page);
 
-    if (lastSnapshot?.state !== lastState) {
-      lastState = lastSnapshot?.state || "unavailable";
+    const state = lastSnapshot?.state || "unavailable";
+    if (state !== lastState) {
+      lastState = state;
       try {
         if (typeof onSnapshot === "function") {
           onSnapshot(lastSnapshot, {
@@ -335,35 +388,57 @@ export async function waitForSphPublishConfirmation(
       }
     }
 
-    if (lastSnapshot?.state === "confirmed") return lastSnapshot;
-    if (lastSnapshot?.state === "failed") {
-      const apiReason = lastSnapshot.submitOutcome?.errMsg
-        ? `视频号接口返回失败（${lastSnapshot.submitOutcome.errCode ?? lastSnapshot.submitOutcome.httpStatus ?? ""}）：${lastSnapshot.submitOutcome.errMsg}`
-        : lastSnapshot.submitOutcome?.state === "failed"
-          ? `视频号接口返回异常（HTTP ${lastSnapshot.submitOutcome.httpStatus ?? "error"}，errCode=${lastSnapshot.submitOutcome.errCode ?? "unknown"}）`
-          : "";
-      const message =
-        apiReason ||
-        lastSnapshot.messages?.[0] ||
-        lastSnapshot.dialogs?.[0] ||
-        (isDraftMode ? "视频号返回保存草稿失败" : "视频号返回发表失败");
-      const error = new Error(message);
-      error.name = "SphPublishConfirmationError";
-      error.code = "publish_confirmation_failed";
-      // 页面或接口报错时仍保留防重复保护，等待核验，避免重复发表。
-      error.confirmationUnknown = true;
-      error.nonRetryable = true;
-      error.sphPublishConfirmation = lastSnapshot;
-      throw error;
+    if (state === "confirmed") return lastSnapshot;
+
+    // 扫码等人工验证从弹出时重新计时；验证完成后再留出平台返回结果的时间。
+    if (state === "verification_required" && !verificationSeen) {
+      verificationSeen = true;
+      deadline = Math.max(deadline, Date.now() + confirmationTimeoutMs);
+    } else if (state === "pending" && verificationSeen && !verificationLeft) {
+      verificationLeft = true;
+      deadline = Math.max(
+        deadline,
+        Date.now() + Math.min(MIN_CONFIRMATION_TIMEOUT_MS, confirmationTimeoutMs),
+      );
+    }
+
+    // 失败信号短暂保持后才采信，避免扫码弹窗或页面跳转晚于接口响应。
+    if (state === "failed") {
+      failedSince ??= Date.now();
+      if (Date.now() - failedSince >= graceMs) {
+        throw createSphFailureError(lastSnapshot, isDraftMode, baseline);
+      }
+    } else {
+      failedSince = null;
+    }
+
+    submitActivity ||= hasSubmitActivity(lastSnapshot, baseline, submitTrace);
+    if (
+      !submitActivity &&
+      !clickRechecked &&
+      typeof onClickIgnored === "function" &&
+      Date.now() - startedAt >= ignoredClickRecheckMs
+    ) {
+      clickRechecked = true;
+      await onClickIgnored(lastSnapshot);
+      throwIfPublishCanceled(page);
     }
 
     await waitForPublishPoll(page, intervalMs);
   }
 
+  if (lastSnapshot?.state === "failed") {
+    throw createSphFailureError(lastSnapshot, isDraftMode, baseline);
+  }
+
+  const validation = withoutBaseline(
+    lastSnapshot?.validationMessages,
+    baseline?.validationMessages,
+  );
   const error = new Error(
-    isDraftMode
-      ? "保存草稿后未收到视频号成功确认"
-      : "点击发表后未收到视频号成功确认",
+    `${isDraftMode ? "保存草稿后未收到视频号成功确认" : "点击发表后未收到视频号成功确认"}${
+      validation.length ? `（页面校验提示：${validation.join("；")}）` : ""
+    }`,
   );
   error.name = "SphPublishConfirmationError";
   const verificationRequired = lastSnapshot?.state === "verification_required";

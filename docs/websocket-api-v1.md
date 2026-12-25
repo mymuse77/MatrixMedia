@@ -309,7 +309,7 @@ socket.emit('task', {
     description: '视频描述',        // 可选：视频描述
     tags: '标签1 标签2',           // 可选：标签（空格分隔）
     coverPath: 'D:/covers/cover.jpg',  // 可选：封面图路径
-    location: '北京'               // 可选：地理位置
+    location: '北京'               // 可选：地理位置（视频号重试后仍添加失败时，不带位置继续发表）
   }
 }
 ```

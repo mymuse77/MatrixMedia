@@ -1,6 +1,10 @@
 "use strict";
 
-const SPH_LOCATION_TIMEOUT_MS = 60 * 1000;
+import { isPublishPageClosedError, throwIfPublishCanceled } from "./uploadTimeouts.js";
+
+const SPH_LOCATION_STEP_TIMEOUT_MS = 25 * 1000;
+const SPH_LOCATION_TOTAL_TIMEOUT_MS = 90 * 1000;
+const SPH_LOCATION_ATTEMPTS = 2;
 const SPH_LOCATION_POLL_MS = 300;
 
 function getErrorMessage(error) {
@@ -191,6 +195,39 @@ async function runSphLocationPageAction(page, action, target = "") {
       return { ok: true };
     }
 
+    if (currentAction === "reset") {
+      const panelOpen = () =>
+        queryDeep(root, ".location-filter-wrap").some(visible);
+      const input = findInput(root);
+      if (input && panelOpen()) {
+        if (input.tagName === "INPUT" || input.tagName === "TEXTAREA") {
+          const prototype = input.tagName === "INPUT"
+            ? window.HTMLInputElement.prototype
+            : window.HTMLTextAreaElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+          if (setter) setter.call(input, "");
+          else input.value = "";
+        } else {
+          input.textContent = "";
+        }
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.blur?.();
+      }
+      // 点击按钮栏的空白容器（不是按钮本身），触发下拉框的外部点击关闭。
+      const outside = root.querySelector(".form-btns");
+      if (panelOpen() && outside) {
+        for (const type of ["mousedown", "mouseup", "click"]) {
+          outside.dispatchEvent(
+            new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, view: window }),
+          );
+        }
+      }
+      return { ok: true };
+    }
+    if (currentAction === "isClosed") {
+      return { ok: !queryDeep(root, ".location-filter-wrap").some(visible) };
+    }
+
     const candidate = findCandidate(root);
     if (currentAction === "hasCandidate") {
       return { ok: Boolean(candidate) };
@@ -206,14 +243,22 @@ async function runSphLocationPageAction(page, action, target = "") {
   }, { action, target });
 }
 
-async function waitForSphLocationAction(page, action, target, message) {
-  const deadline = Date.now() + SPH_LOCATION_TIMEOUT_MS;
+async function waitForSphLocationAction(
+  page,
+  action,
+  target,
+  message,
+  { stepTimeoutMs = SPH_LOCATION_STEP_TIMEOUT_MS, deadline: totalDeadline = Infinity } = {},
+) {
+  const deadline = Math.min(Date.now() + stepTimeoutMs, totalDeadline);
   let lastResult = null;
   while (Date.now() < deadline) {
-    lastResult = await runSphLocationPageAction(page, action, target).catch((error) => ({
-      ok: false,
-      reason: getErrorMessage(error),
-    }));
+    throwIfPublishCanceled(page);
+    lastResult = await runSphLocationPageAction(page, action, target).catch((error) => {
+      throwIfPublishCanceled(page);
+      if (isPublishPageClosedError(error)) throw error;
+      return { ok: false, reason: getErrorMessage(error) };
+    });
     if (lastResult?.ok) return lastResult;
     await page.waitForTimeout(SPH_LOCATION_POLL_MS);
   }
@@ -222,7 +267,7 @@ async function waitForSphLocationAction(page, action, target, message) {
   throw error;
 }
 
-export async function applySphLocation(page, data = {}) {
+export async function applySphLocation(page, data = {}, timing = {}) {
   const location = getSphLocationValue(data);
   if (!location) {
     console.log("[sph][location] 未提供位置，跳过");
@@ -235,6 +280,7 @@ export async function applySphLocation(page, data = {}) {
     "open",
     location,
     "视频号位置入口未出现",
+    timing,
   );
   if (!opened?.ok) {
     throw new Error(`视频号位置入口不可用：${opened?.reason || "unknown"}`);
@@ -248,6 +294,7 @@ export async function applySphLocation(page, data = {}) {
     "hasInput",
     location,
     "视频号位置输入框未出现",
+    timing,
   );
   const filled = await runSphLocationPageAction(page, "fill", location);
   if (!filled?.ok) {
@@ -259,6 +306,7 @@ export async function applySphLocation(page, data = {}) {
     "hasCandidate",
     location,
     `视频号未找到位置候选「${location}」`,
+    timing,
   );
   const selected = await runSphLocationPageAction(page, "select", location);
   if (!selected?.ok) {
@@ -267,4 +315,63 @@ export async function applySphLocation(page, data = {}) {
 
   console.log("[sph][location] 已选择位置:", selected.label || location);
   return { selected: true, label: selected.label || location };
+}
+
+async function resetSphLocationPanel(page) {
+  try {
+    const isClosed = async () => (await runSphLocationPageAction(page, "isClosed"))?.ok === true;
+    if (await isClosed()) return true;
+    await runSphLocationPageAction(page, "reset");
+    await page.waitForTimeout(SPH_LOCATION_POLL_MS);
+    if (await isClosed()) return true;
+    await page.keyboard?.press?.("Escape");
+    await page.waitForTimeout(SPH_LOCATION_POLL_MS);
+    return await isClosed();
+  } catch (error) {
+    throwIfPublishCanceled(page);
+    if (isPublishPageClosedError(error)) throw error;
+    console.warn("[sph][location] 收起位置面板失败:", getErrorMessage(error));
+    return false;
+  }
+}
+
+/**
+ * 位置是可选项：重试后仍失败时收起面板并跳过，不阻止发表。
+ * 总耗时必须明显小于看门狗期限，否则等待位置本身会让整个任务超时。
+ */
+export async function applySphLocationOrSkip(
+  page,
+  data = {},
+  { stepTimeoutMs, totalTimeoutMs } = {},
+) {
+  const publishTimeoutMs = Number(data.publishTimeoutMs);
+  const budgetMs =
+    totalTimeoutMs ||
+    (publishTimeoutMs > 0
+      ? Math.min(SPH_LOCATION_TOTAL_TIMEOUT_MS, Math.floor(publishTimeoutMs * 0.5))
+      : SPH_LOCATION_TOTAL_TIMEOUT_MS);
+  const deadline = Date.now() + budgetMs;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= SPH_LOCATION_ATTEMPTS; attempt += 1) {
+    try {
+      return await applySphLocation(page, data, { stepTimeoutMs, deadline });
+    } catch (error) {
+      throwIfPublishCanceled(page);
+      if (isPublishPageClosedError(error)) throw error;
+      lastError = error;
+      console.warn(
+        `[sph][location] 位置选择失败 (${attempt}/${SPH_LOCATION_ATTEMPTS}):`,
+        getErrorMessage(error),
+      );
+      const closed = await resetSphLocationPanel(page);
+      if (!closed) console.warn("[sph][location] 位置面板可能仍未收起");
+      if (Date.now() >= deadline) break;
+    }
+  }
+
+  if (data.requireLocationSelection) throw lastError;
+  const location = getSphLocationValue(data);
+  console.warn(`[sph][location] 位置「${location}」未能添加，将不带位置继续`);
+  return { selected: false, failed: true, location, reason: getErrorMessage(lastError) };
 }

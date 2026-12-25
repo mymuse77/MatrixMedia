@@ -53,7 +53,7 @@ export function buildVideoProductOption(platform, value) {
         type: "video_product",
         selectionMode: "product_id",
         productId: "",
-        failurePolicy: "save_draft",
+        failurePolicy: "fail",
       },
     };
   }
@@ -72,7 +72,7 @@ export function buildVideoProductOption(platform, value) {
       type: "video_product",
       selectionMode: "product_id",
       productId: link.value.value,
-      failurePolicy: "save_draft",
+      failurePolicy: "fail",
     },
   };
 }

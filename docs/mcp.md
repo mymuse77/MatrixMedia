@@ -107,7 +107,7 @@ cd mcp && npm install && npm run build
 }
 ```
 
-当 `platform` 不是 `sph` 时，`sphProductId` / `sphLink` 会被忽略。若商品添加失败但视频已成功转存草稿，Tool 返回 `status: needs_attention`，不会误报为发布成功。
+当 `platform` 不是 `sph` 时，`sphProductId` / `sphLink` 会被忽略。若商品添加失败，会自动重试；仍失败则本次任务失败且视频不会发表，也不再转存草稿。
 
 ### publish_article
 

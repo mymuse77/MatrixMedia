@@ -483,7 +483,7 @@ export default {
         { code: "1", desc: "未捕获异常" },
         { code: "2", desc: "参数错误" },
         { code: "3", desc: "业务失败（未登录、上传失败等）" },
-        { code: "4", desc: "视频号链接失败，已转存草稿，需人工检查" },
+        { code: "4", desc: "保留（旧版本：视频号链接失败转存草稿）" },
       ],
       curlPublishExample: `curl -X POST http://127.0.0.1:30088/publish \\
   -H "Content-Type: application/json" \\

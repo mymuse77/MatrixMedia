@@ -38,7 +38,7 @@ assert.deepStrictEqual(buildVideoProductOption("视频号", "10000591263144"), {
     type: "video_product",
     selectionMode: "product_id",
     productId: "10000591263144",
-    failurePolicy: "save_draft",
+    failurePolicy: "fail",
   },
 });
 assert.strictEqual(
@@ -91,7 +91,7 @@ assert.deepStrictEqual(
       inputKind: "entity_id",
       value: "10000591263144",
       selectionMode: "product_id",
-      failurePolicy: "save_draft",
+      failurePolicy: "fail",
     },
   }
 );
@@ -101,7 +101,7 @@ assert.deepStrictEqual(resolveVideoLinkOption("视频号", {}), {
   inputKind: "none",
   value: "",
   selectionMode: "none",
-  failurePolicy: "save_draft",
+  failurePolicy: "fail",
 });
 
 console.log("test-sph-video-product passed");

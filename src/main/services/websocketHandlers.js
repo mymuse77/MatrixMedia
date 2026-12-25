@@ -2056,8 +2056,10 @@ export async function handlePublishVideos(taskData, wsClient) {
       for (let attempt = 1; attempt <= PUBLISH_MAX_ATTEMPTS; attempt += 1) {
         attemptCount = attempt;
         try {
-          // 抖音从浏览器实际开始执行时计时；准备和排队不压缩重试额度。
-          const remainingMs = platform === '抖音' ? itemTimeoutMs : itemDeadline - Date.now();
+          // 抖音和视频号从浏览器实际开始执行时计时；准备和排队不压缩重试额度。
+          const remainingMs = platform === '抖音' || platform === '视频号'
+            ? itemTimeoutMs
+            : itemDeadline - Date.now();
           if (remainingMs <= 0) {
             const timeoutError = new Error(
               `单账号发布总超时（${Math.round(itemTimeoutMs / 60000)} 分钟）`,
